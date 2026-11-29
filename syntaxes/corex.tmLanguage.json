@@ -404,7 +404,7 @@
           "beginCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" }
           },
-          "contentName": "punctuation.definition.raw.markdown.corex",
+          "contentName": "comment.raw.markdown.corex",
           "end": "(``)",
           "endCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" }
@@ -415,7 +415,7 @@
           "beginCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" }
           },
-          "contentName": "punctuation.definition.raw.markdown.corex",
+          "contentName": "comment.raw.markdown.corex",
           "end": "(`)",
           "endCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" }
@@ -425,7 +425,7 @@
           "match": "(\\[)((?>[^\\]\\r\\n]+))(\\]\\()((?>[^\\)\\s\\r\\n]+))(\\))",
           "captures": {
             "1": { "name": "punctuation.definition.comment.corex" },
-            "2": { "name": "punctuation.definition.raw.markdown.corex" },
+            "2": { "name": "comment.raw.markdown.corex" },
             "3": { "name": "punctuation.definition.comment.corex" },
             "4": { "name": "markup.underline.link.markdown.corex" },
             "5": { "name": "punctuation.definition.comment.corex" }
@@ -518,8 +518,8 @@
           "begin": "\\G[ \\t]*(```+)[ \\t]*(cx|corex)\\b([^`~\\r\\n]*)$",
           "beginCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" },
-            "2": { "name": "punctuation.definition.raw.markdown.corex" },
-            "3": { "name": "punctuation.definition.raw.markdown.corex" }
+            "2": { "name": "comment.raw.markdown.corex" },
+            "3": { "name": "comment.raw.markdown.corex" }
           },
           "while": "\\G(?![ \\t]*\\1`*[ \\t]*$)",
           "patterns": [{ "include": "#core-rules" }]
@@ -529,8 +529,8 @@
           "begin": "\\G[ \\t]*(~~~+)[ \\t]*(cx|corex)\\b([^`~\\r\\n]*)$",
           "beginCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" },
-            "2": { "name": "punctuation.definition.raw.markdown.corex" },
-            "3": { "name": "punctuation.definition.raw.markdown.corex" }
+            "2": { "name": "comment.raw.markdown.corex" },
+            "3": { "name": "comment.raw.markdown.corex" }
           },
           "while": "\\G(?![ \\t]*\\1~*[ \\t]*$)",
           "patterns": [{ "include": "#core-rules" }]
@@ -539,7 +539,7 @@
           "match": "\\G[ \\t]*(```+|~~~+)([A-Za-z0-9_.+-]*)[ \\t]*$",
           "captures": {
             "1": { "name": "punctuation.definition.comment.corex" },
-            "2": { "name": "punctuation.definition.raw.markdown.corex" }
+            "2": { "name": "comment.raw.markdown.corex" }
           }
         },
         {
@@ -1266,11 +1266,11 @@
       "name": "meta.interpolation.corex",
       "begin": "\\{",
       "beginCaptures": {
-        "0": { "name": "punctuation.section.interpolation.begin.corex" }
+        "0": { "name": "punctuation.definition.interpolation.begin.corex" }
       },
       "end": "\\}",
       "endCaptures": {
-        "0": { "name": "punctuation.section.interpolation.end.corex" }
+        "0": { "name": "punctuation.definition.interpolation.end.corex" }
       },
       "patterns": [
         {
@@ -1600,7 +1600,7 @@
       ]
     },
     "parameter-entry": {
-      "match": "(?:\\b(var)[ \\t]+)?\\b([a-z_][a-z0-9_]*)[ \\t]*(:)(?!=)",
+      "match": "(?:\\b(var)[ \\t]+)?\\b(?!self\\b)([a-z_][a-z0-9_]*)[ \\t]*(:)(?!=)",
       "captures": {
         "1": { "name": "storage.modifier.mutability.corex" },
         "2": { "name": "variable.parameter.corex" },
@@ -1698,11 +1698,11 @@
         "4": { "name": "keyword.operator.word.corex" },
         "5": { "name": "meta.annotation.corex punctuation.definition.annotation.corex" },
         "6": { "name": "meta.annotation.corex storage.type.annotation.corex" },
-        "7": { "name": "punctuation.definition.parameters.begin.corex" }
+        "7": { "name": "keyword.operator.parameters.begin.corex" }
       },
       "end": "(\\|)|(?=$)",
       "endCaptures": {
-        "1": { "name": "punctuation.definition.parameters.end.corex" }
+        "1": { "name": "keyword.operator.parameters.end.corex" }
       },
       "patterns": [
         { "include": "#comments" },
@@ -1715,7 +1715,7 @@
         { "include": "#parameter-entry" },
         {
           "comment": "Untyped closure parameter with optional & / &mut / own / var modifier",
-          "match": "(?:(&)(?:[ \\t]*(mut)\\b)?|(?:\\b(var)[ \\t]+)?\\b(own)[ \\t]+|\\b(var)[ \\t]+)?\\b([a-z_][a-z0-9_]*)\\b(?=[ \\t]*[,\\|])",
+          "match": "(?:(&)(?:[ \\t]*(mut)\\b)?|(?:\\b(var)[ \\t]+)?\\b(own)[ \\t]+|\\b(var)[ \\t]+)?\\b(?!self\\b)([a-z_][a-z0-9_]*)\\b(?=[ \\t]*[,\\|])",
           "captures": {
             "1": { "name": "keyword.operator.borrow.corex" },
             "2": { "name": "storage.modifier.mutability.corex" },
@@ -1871,42 +1871,27 @@
         {
           "comment": "Hexadecimal integer literal with optional SE-13 integer suffix",
           "name": "constant.numeric.hex.corex",
-          "match": "\\b0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*(?:_?(i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize))?\\b",
-          "captures": {
-            "1": { "name": "keyword.other.unit.corex" }
-          }
+          "match": "\\b0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*(?:_?(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize))?\\b"
         },
         {
           "comment": "Binary integer literal with optional SE-13 integer suffix",
           "name": "constant.numeric.binary.corex",
-          "match": "\\b0[bB][01]+(?:_[01]+)*(?:_?(i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize))?\\b",
-          "captures": {
-            "1": { "name": "keyword.other.unit.corex" }
-          }
+          "match": "\\b0[bB][01]+(?:_[01]+)*(?:_?(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize))?\\b"
         },
         {
           "comment": "Octal integer literal with optional SE-13 integer suffix",
           "name": "constant.numeric.octal.corex",
-          "match": "\\b0[oO][0-7]+(?:_[0-7]+)*(?:_?(i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize))?\\b",
-          "captures": {
-            "1": { "name": "keyword.other.unit.corex" }
-          }
+          "match": "\\b0[oO][0-7]+(?:_[0-7]+)*(?:_?(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize))?\\b"
         },
         {
           "comment": "Floating-point literal with optional SE-13 f32/f64 suffix",
           "name": "constant.numeric.float.corex",
-          "match": "\\b[0-9]+(?:_[0-9]+)*(?:\\.[0-9]+(?:_[0-9]+)*(?:[eE][+-]?[0-9]+(?:_[0-9]+)*)?|[eE][+-]?[0-9]+(?:_[0-9]+)*)(?:_?(f32|f64))?\\b",
-          "captures": {
-            "1": { "name": "keyword.other.unit.corex" }
-          }
+          "match": "\\b[0-9]+(?:_[0-9]+)*(?:\\.[0-9]+(?:_[0-9]+)*(?:[eE][+-]?[0-9]+(?:_[0-9]+)*)?|[eE][+-]?[0-9]+(?:_[0-9]+)*)(?:_?(?:f32|f64))?\\b"
         },
         {
           "comment": "Decimal integer literal with optional SE-13 integer or float suffix",
           "name": "constant.numeric.decimal.corex",
-          "match": "\\b[0-9]+(?:_[0-9]+)*(?:_?(i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64))?\\b",
-          "captures": {
-            "1": { "name": "keyword.other.unit.corex" }
-          }
+          "match": "\\b[0-9]+(?:_[0-9]+)*(?:_?(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64))?\\b"
         }
       ]
     },
@@ -2032,7 +2017,7 @@
         },
         {
           "comment": "Zero-parameter closure delimiter ||",
-          "name": "punctuation.definition.parameters.empty.corex",
+          "name": "keyword.operator.parameters.empty.corex",
           "match": "\\|\\|"
         },
         {

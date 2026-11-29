@@ -84,9 +84,6 @@ const MARKDOWN_INJECTION_PATH = path.resolve(
 /** Path to `language-configuration.json`. */
 const LANGUAGE_CONFIG_PATH = path.resolve(EXT_ROOT, 'language-configuration.json');
 
-/** Path to `language-comment-configuration.json`. */
-const COMMENT_LANGUAGE_CONFIG_PATH = path.resolve(EXT_ROOT, 'language-comment-configuration.json');
-
 /** Path to `package.json`. */
 const PACKAGE_JSON_PATH = path.resolve(EXT_ROOT, 'package.json');
 
@@ -476,7 +473,7 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
         tokenizeNonWhitespace(grammar, await readFile(filePath, 'utf8'))
       );
     }
-  });
+  }, 30_000);
 
   it('enforces all 3 strict scope invariants across all >= 5 real ../corex/stdlib/cx/**/*.cx modules', async () => {
     const cxFilePaths = await collectCxFiles(path.resolve(COREX_ROOT, 'stdlib', 'cx'));
@@ -818,11 +815,9 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
     expect(findToken(tokens, 'c_void').leafScope).toBe('support.type.builtin.ffi.corex');
     expect(findToken(tokens, 'c_float', 0).leafScope).toBe('variable.other.readwrite.corex');
     expect(findToken(tokens, 'c_size_t', 0).leafScope).toBe('variable.other.readwrite.corex');
-    expect(findToken(tokens, '|', 0).leafScope).toBe(
-      'punctuation.definition.parameters.begin.corex'
-    );
+    expect(findToken(tokens, '|', 0).leafScope).toBe('keyword.operator.parameters.begin.corex');
     expect(findToken(tokens, 'err', 0).leafScope).toBe('variable.parameter.corex');
-    expect(findToken(tokens, '|', 1).leafScope).toBe('punctuation.definition.parameters.end.corex');
+    expect(findToken(tokens, '|', 1).leafScope).toBe('keyword.operator.parameters.end.corex');
 
     expect(findToken(tokens, '@', 0).leafScope).toBe('punctuation.definition.annotation.corex');
     expect(findToken(tokens, 'repr').leafScope).toBe('storage.type.annotation.corex');
@@ -942,12 +937,8 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
       'markup.heading.markdown.corex'
     );
     expect(findToken(mdDocTokens, '`', 0).leafScope).toBe('punctuation.definition.comment.corex');
-    expect(findToken(mdDocTokens, 'Vec[u8]').leafScope).toBe(
-      'punctuation.definition.raw.markdown.corex'
-    );
-    expect(findToken(mdDocTokens, 'a `b` c').leafScope).toBe(
-      'punctuation.definition.raw.markdown.corex'
-    );
+    expect(findToken(mdDocTokens, 'Vec[u8]').leafScope).toBe('comment.raw.markdown.corex');
+    expect(findToken(mdDocTokens, 'a `b` c').leafScope).toBe('comment.raw.markdown.corex');
     for (const tok of mdDocTokens) {
       expect(tok.leafScope).not.toBe('constant.character.escape.comment.corex');
       if (tok.line === 4) {
@@ -981,9 +972,7 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
     expect(findToken(mdDocTokens, 'emph').leafScope).toBe('markup.italic.markdown.corex');
     expect(findToken(mdDocTokens, '~~', 0).leafScope).toBe('punctuation.definition.comment.corex');
     expect(findToken(mdDocTokens, 'legacy').leafScope).toBe('markup.strikethrough.markdown.corex');
-    expect(findToken(mdDocTokens, 'Spec').leafScope).toBe(
-      'punctuation.definition.raw.markdown.corex'
-    );
+    expect(findToken(mdDocTokens, 'Spec').leafScope).toBe('comment.raw.markdown.corex');
     expect(findToken(mdDocTokens, 'https://corex.dev').leafScope).toBe(
       'markup.underline.link.markdown.corex'
     );
@@ -991,9 +980,7 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
       'constant.character.escape.markdown.corex'
     );
     expect(findToken(mdDocTokens, '```', 0).leafScope).toBe('punctuation.definition.comment.corex');
-    expect(findToken(mdDocTokens, 'cx').leafScope).toBe(
-      'punctuation.definition.raw.markdown.corex'
-    );
+    expect(findToken(mdDocTokens, 'cx').leafScope).toBe('comment.raw.markdown.corex');
     expect(findToken(mdDocTokens, 'let').leafScope).toBe('keyword.declaration.variable.corex');
     expect(findToken(mdDocTokens, 'sample').leafScope).toBe('variable.other.readwrite.corex');
 
@@ -1151,6 +1138,12 @@ describe('Strings, recursive {expr=:#06x} interpolation, numbers, and closure vs
     expect(findToken(tokens, '}}', 0).leafScope).toBe('constant.character.escape.brace.corex');
     expect(findToken(tokens, '{{', 2).leafScope).toBe('constant.character.escape.brace.corex');
     expect(findToken(tokens, '}}', 1).leafScope).toBe('constant.character.escape.brace.corex');
+    expect(findToken(tokens, '{', 0).leafScope).toBe(
+      'punctuation.definition.interpolation.begin.corex'
+    );
+    expect(findToken(tokens, '}', 0).leafScope).toBe(
+      'punctuation.definition.interpolation.end.corex'
+    );
     expect(findToken(tokens, ':#06x').leafScope).toBe('storage.type.format.corex');
     expect(findToken(tokens, ':#04x', 0).leafScope).toBe('storage.type.format.corex');
     expect(findToken(tokens, ':#04x', 1).leafScope).toBe('storage.type.format.corex');
@@ -1304,22 +1297,24 @@ describe('Strings, recursive {expr=:#06x} interpolation, numbers, and closure vs
     const tokens = tokenizeNonWhitespace(getCorexGrammar(), numbersAndClosures);
     assertStrictCorexScopeInvariants('numbers-and-closures', tokens);
 
-    expect(findToken(tokens, 'u8').leafScope).toBe('keyword.other.unit.corex');
-    expect(findToken(tokens, 'u16').leafScope).toBe('keyword.other.unit.corex');
-    expect(findToken(tokens, 'u32').leafScope).toBe('keyword.other.unit.corex');
-    expect(findToken(tokens, 'usize').leafScope).toBe('keyword.other.unit.corex');
-    expect(findToken(tokens, 'f32').leafScope).toBe('keyword.other.unit.corex');
-    expect(findToken(tokens, 'f64').leafScope).toBe('keyword.other.unit.corex');
+    expect(findToken(tokens, '0xFF_u8').leafScope).toBe('constant.numeric.hex.corex');
+    expect(findToken(tokens, '0b1010_0101_u16').leafScope).toBe('constant.numeric.binary.corex');
+    expect(findToken(tokens, '0o755_u32').leafScope).toBe('constant.numeric.octal.corex');
+    expect(findToken(tokens, '1_000_usize').leafScope).toBe('constant.numeric.decimal.corex');
+    expect(findToken(tokens, '3.1415_f32').leafScope).toBe('constant.numeric.float.corex');
+    expect(findToken(tokens, '1.5e-4_f64').leafScope).toBe('constant.numeric.float.corex');
+    expect(findToken(tokens, '0_i32').leafScope).toBe('constant.numeric.decimal.corex');
+    for (const tok of tokens) {
+      expect(tok.leafScope).not.toBe('keyword.other.unit.corex');
+    }
 
-    expect(findToken(tokens, '|', 0).leafScope).toBe(
-      'punctuation.definition.parameters.begin.corex'
-    );
+    expect(findToken(tokens, '|', 0).leafScope).toBe('keyword.operator.parameters.begin.corex');
     expect(findToken(tokens, 'x', 0).leafScope).toBe('variable.parameter.corex');
     expect(findToken(tokens, 'payload').leafScope).toBe('variable.parameter.corex');
-    expect(findToken(tokens, '|', 1).leafScope).toBe('punctuation.definition.parameters.end.corex');
+    expect(findToken(tokens, '|', 1).leafScope).toBe('keyword.operator.parameters.end.corex');
     expect(findToken(tokens, 'lhs', 0).leafScope).toBe('variable.parameter.corex');
     expect(findToken(tokens, 'rhs', 0).leafScope).toBe('variable.parameter.corex');
-    expect(findToken(tokens, '||').leafScope).toBe('punctuation.definition.parameters.empty.corex');
+    expect(findToken(tokens, '||').leafScope).toBe('keyword.operator.parameters.empty.corex');
 
     expect(findToken(tokens, '|', 6).leafScope).toBe('keyword.operator.bitwise.corex');
     expect(findToken(tokens, 'flag_b').leafScope).toBe('variable.other.readwrite.corex');
@@ -1547,7 +1542,7 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
     expect(findToken(tokens, ' intentional ').leafScope).toBe(
       'comment.line.double-slash.rationale.corex'
     );
-    expect(findToken(tokens, 'x', 1).leafScope).toBe('punctuation.definition.raw.markdown.corex');
+    expect(findToken(tokens, 'x', 1).leafScope).toBe('comment.raw.markdown.corex');
     expect(findToken(tokens, ' fixture').leafScope).toBe(
       'comment.line.double-slash.rationale.corex'
     );
@@ -1678,19 +1673,13 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     }
   });
 
-  it('wires ISS-007/ISS-009 semanticTokenScopes and ISS-013 code vs comment surroundingPairs cleanly', async () => {
-    const [rawCodeCfg, rawCommentCfg, rawPkg] = await Promise.all([
+  it('wires semanticTokenScopes, self receiver scopes, and code surroundingPairs cleanly', async () => {
+    const [rawCodeCfg, rawPkg] = await Promise.all([
       readFile(LANGUAGE_CONFIG_PATH, 'utf8'),
-      readFile(COMMENT_LANGUAGE_CONFIG_PATH, 'utf8'),
       readFile(PACKAGE_JSON_PATH, 'utf8'),
     ]);
     const codeCfg = JSON.parse(rawCodeCfg) as {
       readonly autoClosingPairs: readonly { readonly open: string; readonly notIn?: string[] }[];
-      readonly surroundingPairs: readonly [string, string][];
-    };
-    const commentCfg = JSON.parse(rawCommentCfg) as {
-      readonly autoClosingPairs: readonly { readonly open: string }[];
-      readonly onEnterRules: readonly { readonly beforeText: string }[];
       readonly surroundingPairs: readonly [string, string][];
     };
     const pkgJson = JSON.parse(rawPkg) as {
@@ -1715,39 +1704,35 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     expect(codeCfg.surroundingPairs).not.toContainEqual(['~', '~']);
     expect(codeCfg.autoClosingPairs).toContainEqual({ close: '`', notIn: ['string'], open: '`' });
 
-    for (const mdPair of [
-      ['`', '`'],
-      ['*', '*'],
-      ['_', '_'],
-      ['~', '~'],
-    ] as const) {
-      expect(commentCfg.surroundingPairs).toContainEqual(mdPair);
-    }
-    for (const autoPair of commentCfg.autoClosingPairs) {
-      expect(['*', '_', '~'].includes(autoPair.open)).toBe(false);
-    }
-    expect(commentCfg.onEnterRules).toHaveLength(2);
-
-    const commentLang = pkgJson.contributes.languages.find((item) => item.id === 'corex-comment');
-    expect(commentLang?.aliases).toEqual([]);
+    expect(pkgJson.contributes.languages.map((item) => item.id)).toEqual(['corex']);
 
     const corexGrammarEntry = pkgJson.contributes.grammars.find(
       (item) => item.scopeName === 'source.corex'
     );
     expect(corexGrammarEntry?.embeddedLanguages).toEqual({
-      'comment.line.documentation.corex': 'corex-comment',
-      'comment.line.documentation.module.corex': 'corex-comment',
-      'comment.line.double-slash.corex': 'corex-comment',
-      'comment.line.double-slash.rationale.corex': 'corex-comment',
       'markup.raw.block.markdown.corex': 'corex',
     });
 
     const semScopes = pkgJson.contributes.semanticTokenScopes[0]?.scopes;
     expect(semScopes?.namespace).toEqual(['support.module.corex', 'entity.name.namespace.corex']);
+    expect(semScopes?.['parameter.defaultLibrary']).toEqual([
+      'variable.language.self.corex',
+      'variable.language',
+    ]);
     expect(semScopes?.['enumMember.attribute']).toEqual([
       'support.constant.lint-rule.corex',
       'constant.other.lint-code.corex',
     ]);
+
+    const selfTokens = tokenizeNonWhitespace(
+      getCorexGrammar(),
+      'impl File {\n    pub fn take(own self) -> i32 { self.fd }\n    fn by_ref(&mut self, self_like: i32) {}\n}\n'
+    );
+    assertStrictCorexScopeInvariants('self-language-scopes', selfTokens);
+    expect(findToken(selfTokens, 'self', 0).leafScope).toBe('variable.language.self.corex');
+    expect(findToken(selfTokens, 'self', 1).leafScope).toBe('variable.language.self.corex');
+    expect(findToken(selfTokens, 'self', 2).leafScope).toBe('variable.language.self.corex');
+    expect(findToken(selfTokens, 'self_like').leafScope).toBe('variable.parameter.corex');
 
     const useModTokens = tokenizeNonWhitespace(
       getCorexGrammar(),

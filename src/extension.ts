@@ -11,7 +11,7 @@
 import {
   CodeAction,
   CodeActionKind,
-  commands as vsCmds,
+  commands,
   CompletionItem,
   CompletionList,
   Diagnostic,
@@ -21,12 +21,13 @@ import {
   EventEmitter,
   Hover,
   InlayHint,
-  languages as vsLangs,
+  languages,
   Location,
   MarkdownString,
   ParameterInformation,
   Position,
   Range,
+  Selection,
   SemanticTokens,
   SemanticTokensEdit,
   SemanticTokensEdits,
@@ -48,7 +49,6 @@ import type {
   DiagnosticTag,
   Disposable,
   DocumentHighlightKind,
-  DocumentSelector,
   EndOfLine,
   ExtensionContext,
   InlayHintKind,
@@ -65,6 +65,8 @@ import type {
 } from 'vscode';
 import {
   assignProps,
+  COREX_ID,
+  COREX_TOML,
   findProjectToml,
   isInternalCoreEnabled,
   noop,
@@ -74,6 +76,7 @@ import {
   pathDirname,
   resolveCorexBinary,
   splitCsv,
+  WS_LOWER,
 } from '@/binary';
 import {
   clearTimer,
@@ -86,22 +89,15 @@ import {
   isValidUri,
   LSP_REQUEST_CANCELED,
   notifyTextDocument,
+  OFF_WORD,
   runCorexFmtCli,
   setTimer,
   startLspClient,
+  STOPPED_WORD,
   TEXT_DOC_PREFIX,
   withDocUri,
 } from '@/client';
-import {
-  COREX_CONFIG_SECTION,
-  EXEC_PATH_KEY,
-  FORMAT_ENABLE_KEY,
-  getCorexWorkspaceConfig,
-  INLAY_HINTS_KEY,
-  invalidateConfigCache,
-  LSP_ENABLE_KEY,
-  readCfgTuple,
-} from '@/config';
+import { CFG_KEYS, getCorexWorkspaceConfig, invalidateConfigCache, readCfgTuple } from '@/config';
 import type { ExtensionConfigTuple } from '@/config';
 import type {
   BinaryResolutionResult,
@@ -124,6 +120,7 @@ import type {
   LspWorkspaceFolder,
 } from '@/types';
 import {
+  COREX_TITLE,
   disposeLogger,
   logError,
   logInfo,
@@ -150,20 +147,25 @@ interface StatusMenuEntry extends QuickPickItem {
 
 // --------------------------------------- CONSTS ----------------------------------------
 
-/** Local alias binding `Range` to a mangleable identifier. */
+/** Local aliases binding frequently referenced `vscode` values to mangleable identifiers. */
+const VsColor = ThemeColor;
 const VsRange = Range;
-
-/** Local alias binding `TextEdit` to a mangleable identifier. */
 const VsTextEdit = TextEdit;
-
-/** Local alias binding `Uri` to a mangleable identifier. */
 const VsUri = Uri;
+const VsWsEdit = WorkspaceEdit;
+const vsCmds = commands;
+const vsLangs = languages;
+const regCmd = vsCmds.registerCommand;
 
-/** Shared `'Language Server'` title fragment. */
-const LANG_SERVER_TEXT = 'Language Server';
-
-/** Shared status-bar Codicons and common UI labels. */
+/** Shared status-bar Codicons, provider names, and common UI labels. */
 const [
+  LANG_SERVER_TEXT,
+  BINARY_NOT_FOUND_MSG,
+  SEM_TOKENS,
+  START_WORD,
+  STOP_WORD,
+  ENABLE_WORD,
+  DISABLE_WORD,
   ICON_CHECK,
   ICON_OFF,
   ICON_SPIN,
@@ -173,19 +175,32 @@ const [
   DOC_WORD,
   DISABLED_TEXT,
   UNTRUSTED_WORD,
-  FMT_WORD,
+  FMT_BASE,
   SHOW_OUTPUT_LABEL,
   RESTART_LABEL,
   SETTINGS_LABEL,
   INLAY_HINTS_LABEL,
+  CFG_WORD,
+  WS_WORD,
+  EDITOR_WORD,
 ] = splitCsv(
-  'check,circle-slash,sync~spin,warning,error,file,Document,Disabled,Untrusted,Formatter,Show Output,Restart,Settings,Inlay Hints'
+  'Language Server,Not found.,SemanticTokens,Start,Stop,Enable,Disable,check,circle-slash,sync~spin,warning,error,file,Document,Disabled,Untrusted,Format,Show Output,Restart,Settings,Inlay Hints,Configuration,Workspace,editor'
 ) as [
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
   StatusIcon,
   StatusIcon,
   StatusIcon,
   StatusIcon,
   StatusIcon,
+  string,
+  string,
+  string,
   string,
   string,
   string,
@@ -197,10 +212,16 @@ const [
   string,
 ];
 
-/** Canonical `corex.*` command IDs referenced in multiple UI surfaces. */
-const [CMD_OUTPUT, CMD_RESTART, CMD_STOP, CMD_STATUS, CMD_HINTS, CMD_FMT] = splitCsv(
-  'showOutputChannel,restartServer,stopServer,showStatusMenu,toggleInlayHints,toggleFormat'
-).map((subCmd) => `${COREX_CONFIG_SECTION}.${subCmd}`) as [
+/** Canonical `'Formatter'` service label derived from `FMT_BASE`. */
+const FMT_WORD = `${FMT_BASE}ter`;
+
+/** Ordered `corex.*` command IDs matching the registration array in `activate()`. */
+const COREX_CMDS = splitCsv(
+  `showOutputChannel,restartServer,stopServer,showStatusMenu,toggleInlayHints,toggle${FMT_BASE},fixAll`
+).map((subCmd) => `${COREX_ID}.${subCmd}`);
+
+/** Named aliases for `corex.*` command IDs referenced in status-bar links and prompts. */
+const [CMD_OUTPUT, CMD_RESTART, CMD_STOP, CMD_STATUS, CMD_HINTS, CMD_FMT] = COREX_CMDS as [
   string,
   string,
   string,
@@ -212,38 +233,18 @@ const [CMD_OUTPUT, CMD_RESTART, CMD_STOP, CMD_STATUS, CMD_HINTS, CMD_FMT] = spli
 /** Local alias binding `CodeActionKind.QuickFix`. */
 const QUICK_FIX_KIND = CodeActionKind.QuickFix;
 
-/** Document selector matching local `file:` CoreX documents (`untitled:` excluded). */
-const COREX_SELECTOR: DocumentSelector = { language: COREX_CONFIG_SECTION, scheme: FILE_SCHEME };
-
 /** Built-in VS Code command opening Settings filtered by query. */
 const CMD_OPEN_SETTINGS = 'workbench.action.openSettings';
-
-/** Shared warning string when no `corex` binary was auto-discovered. */
-const BINARY_NOT_FOUND_MSG = 'Binary not found.';
-
-/** Shared `'SemanticTokens'` provider suffix. */
-const SEM_TOKENS = 'SemanticTokens';
 
 /** Shared three-per-em-padded middle-dot separator (`U+2004 U+00B7 U+2004`). */
 const DOT_SEP = ' · ';
 
 // ----------------------------------- REGEX PATTERNS ------------------------------------
 
-/** Matches workspace-relative paths inside ignored build, VCS, or dependency directories. */
-const IGNORED_PATH_RX = /(?:^|[\\/])(?:\.(?:corex|git)|build|node_modules|zig-out)(?:[\\/]|$)/;
-
-/** Matches pure variable discard statements (`_ = ident;`) without side-effecting calls or projections. */
-// oxlint-disable-next-line prefer-named-capture-group -- positional group avoids unmangleable group keys under 25 KB bundle budget
-const PURE_DISCARD_RX = /^\s*(_\s*=\s*(?:[a-z][a-z0-9_]*|_\w+)\s*;)\s*(?:\/\/.*)?$/;
-
-/** Matches standalone closing multiline string lines (`^[ ]*"#*`) without trailing identifier characters. */
-// oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 25 KB bundle budget
-const CLOSE_MULTILINE_RX = /^( *)"(#*)(?!\w)/;
-
-/** Matches comments, multiline string openers, single-line strings/chars, and `_unused` / word tokens. */
+/** Matches comments, multiline string openers, single-line strings/chars, `_unused`, and numeric `_type` suffixes. */
 const LINE_TOKEN_RX = new RegExp(
   // oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 25 KB bundle budget
-  /\/(?:[/|#].*|\*.*?(?:\*\/|$))|(?:\b(?:(?:f|b?r)(#*)|b)|(?<![\w"#]))(")$|\b(f(?=#)|b?r)(#*)"|\bf"(?:\\.|[^"\\{]|\{\{|\{(?!\{)(?:@|\{(?:@|[^"{}'])*\}|[^"{}'])*\})*"?|(?:\bb)?(?:@|["'].*)|(_\w+)|\w+/.source.replaceAll(
+  /\/(?:[/|#].*|\*.*?(?:\*\/|$))|(?:\b(?:(?:f|b?r)(#*)|b)|(?<![\w"#]))(")$|\b(f(?=#)|b?r)(#*)"|\bf"(?:\\.|[^"\\{]|\{\{|\{(?!\{)(?:@|\{(?:@|[^"{}'])*\}|[^"{}'])*\})*"?|(?:\bb)?(?:@|["'].*)|(_\w+)|\b(?:0(?:[xX][\da-fA-F_]+|[bBoO][\d_]+)(?=_?[iu])|\d[\d_]*(?:(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?=_?f))?)(?<!_)(_?(?:[iu](?:8|16|32|64|128|size)|f32|f64))\b|\w+/.source.replaceAll(
     '@',
     /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/.source
   ),
@@ -273,6 +274,9 @@ let statusBarItem: StatusBarItem | undefined = undefined;
 let editorDecos: readonly [TextEditorDecorationType, TextEditorDecorationType] | undefined =
   undefined;
 
+/** Active `'type'` command hook subscription while a `.cx` comment selection is active. */
+const commentTypeSubs: Disposable[] = [];
+
 /** Active timers indexed by slot: `[0 = decorations, 1 = crashRetry, 2 = fsWatcher]`. */
 const activeTimers: (ReturnType<typeof setTimeout> | undefined)[] = [];
 
@@ -283,16 +287,13 @@ let lastMissingKey: string | undefined = undefined;
 let lastStatusState: readonly [StatusIcon, string] | undefined = undefined;
 
 /** Resolved extension package version (`1.0.0` fallback in headless tests). */
-let extVersion = '1.0.0';
+let extVersion: string | undefined = undefined;
 
 /** Whether `corex lsp` was explicitly stopped via `CoreX: Stop Language Server`. */
 let isManuallyStopped = false;
 
 /** Whether the extension is currently deactivated. */
 let isDeactivated = false;
-
-/** Monotonic generation counter invalidating stale async startup operations. */
-let sessionGen = 0;
 
 /** Canonical `doc.uri.toString()` -> latest `doc.version` map of open `file:` `.cx` documents. */
 const openDocVersions = new Map<string, number>();
@@ -307,19 +308,19 @@ const pendingWatchedEvents = new Map<string, LspFileChangeType>();
 const lspProviderSubs: Disposable[] = [];
 
 /** Subscriptions for document and range formatting providers. */
-const formatProviderSubs: Disposable[] = [];
+const formatProviderSubs: (Disposable | undefined)[] = [];
 
 /** Epoch-millisecond timestamps of unexpected server exits within `CRASH_WINDOW_DURATION`. */
 const crashTimestamps: number[] = [];
 
 /**
- * Executes a VS Code command with an optional single argument.
+ * Executes a VS Code command with optional arguments.
  *
- * @param commandId    Command identifier to invoke.
- * @param commandArg   Optional command argument.
+ * @param commandId   Command identifier to invoke.
+ * @param args        Optional command arguments.
  */
-function execVsCmd(commandId: string, commandArg?: unknown): Thenable<unknown> {
-  return vsCmds.executeCommand(commandId, ...(commandArg === undefined ? [] : [commandArg]));
+function execVsCmd(commandId: string, ...args: unknown[]): Thenable<unknown> {
+  return vsCmds.executeCommand(commandId, ...args);
 }
 
 /**
@@ -327,20 +328,21 @@ function execVsCmd(commandId: string, commandArg?: unknown): Thenable<unknown> {
  *
  * @param subKey   Optional setting suffix under `corex.*`.
  */
-function openCorexSettings(subKey?: unknown): Thenable<unknown> {
-  return execVsCmd(
-    CMD_OPEN_SETTINGS,
-    isStr(subKey) && subKey ? `${COREX_CONFIG_SECTION}.${subKey}` : COREX_CONFIG_SECTION
-  );
+function openCorexSettings(subKey?: string): Thenable<unknown> {
+  return execVsCmd(CMD_OPEN_SETTINGS, subKey ? `${COREX_ID}.${subKey}` : COREX_ID);
 }
 
 /**
- * Serializes `holder.uri` into its canonical URI string.
+ * Constructs a `MarkdownString` with inline HTML enabled, enabling `$(icon)` Codicons and `command:` links only when `allowCmds` is `true`.
  *
- * @param holder   Document or workspace folder carrying `.uri`.
+ * @param value       Markdown source text.
+ * @param allowCmds   When `true`, enables `supportThemeIcons` and full `command:` link trust; otherwise blocks all `command:` URIs.
  */
-function readDocUri(holder: { readonly uri: Uri }): string {
-  return holder.uri.toString();
+function mkHtmlMd(value: string, allowCmds?: boolean): MarkdownString {
+  return assignProps(new MarkdownString(value, allowCmds), {
+    isTrusted: allowCmds || { enabledCommands: [] },
+    supportHtml: true,
+  });
 }
 
 /**
@@ -377,11 +379,8 @@ function armTimer(slot: 0 | 1 | 2, delay: number, callback?: () => void): void {
  *
  * @param subs   Subscription list to drain.
  */
-function disposeList(subs: Disposable[]): void {
-  for (const sub of subs) {
-    sub.dispose();
-  }
-  subs.length = 0;
+function disposeList(subs: (Disposable | undefined)[]): void {
+  subs.splice(0).map((sub) => sub?.dispose());
 }
 
 /** Returns `true` when the active VS Code workspace is trusted. */
@@ -399,22 +398,46 @@ function getRunningClient(): LspClientSession | undefined {
   return activeClient?.isRunning() ? activeClient : undefined;
 }
 
+/** Returns the currently focused VS Code text editor, if any. */
+function activeEd(): TextEditor | undefined {
+  return vsWindow.activeTextEditor;
+}
+
 /**
- * Returns `true` when `document` is a local `file:` CoreX source document within URI byte limits.
+ * Returns `true` when the extension is active and `ed` hosts a CoreX language buffer.
+ *
+ * @param ed   Candidate VS Code text editor.
+ */
+function isCxEd(ed?: TextEditor): ed is TextEditor {
+  return !isDeactivated && ed?.document.languageId === COREX_ID;
+}
+
+/**
+ * Reads `pos.character` from a `Position`-like coordinate.
+ *
+ * @param pos   Coordinate carrying `.character`.
+ */
+function charCol(pos: { readonly character: number }): number {
+  return pos.character;
+}
+
+/**
+ * Returns the canonical URI string when `uri` is a local `file:` URI within byte limits, or `false`.
+ *
+ * @param uri   Candidate VS Code `Uri`.
+ */
+function validFileUri(uri: Uri): string | false {
+  const canonical = uri.toString();
+  return uri.scheme === FILE_SCHEME && isValidUri(canonical) && canonical;
+}
+
+/**
+ * Returns the canonical URI string when `document` is a local `file:` CoreX source document within URI byte limits.
  *
  * @param document   VS Code `TextDocument` to check.
  */
-function isCorexFileDoc(document: TextDocument): boolean {
-  return (
-    document.languageId === COREX_CONFIG_SECTION &&
-    document.uri.scheme === FILE_SCHEME &&
-    isValidUri(readDocUri(document))
-  );
-}
-
-/** Returns all currently open local `file:` CoreX `TextDocument` instances. */
-function getOpenCxDocs(): TextDocument[] {
-  return vsWorkspace.textDocuments.filter(isCorexFileDoc);
+function validCxUri(document: TextDocument): string | false {
+  return document.languageId === COREX_ID && validFileUri(document.uri);
 }
 
 /**
@@ -428,8 +451,9 @@ function withRunningDoc(
   handler: (client: LspClientSession, uri: string) => void
 ): void {
   const client = getRunningClient();
-  if (client && isCorexFileDoc(document)) {
-    handler(client, readDocUri(document));
+  const canonical = client && validCxUri(document);
+  if (client && canonical) {
+    handler(client, canonical);
   }
 }
 
@@ -439,21 +463,21 @@ function getFileWsFolders(): readonly { readonly name: string; readonly uri: Uri
 }
 
 /**
- * Resolves the active `corex` binary, `--internal-core` flag, and workspace roots.
+ * Resolves the active `corex` binary, `--internal-core` flag, working directory, and workspace folders.
  *
  * @param fallbackFiles   Open `.cx` file paths consulted when no workspace folder is open.
  */
 function resolveToolchain(
   fallbackFiles: readonly string[]
-): readonly [BinaryResolutionResult, boolean, string[], LspWorkspaceFolder[]] {
+): readonly [BinaryResolutionResult, boolean, string | undefined, LspWorkspaceFolder[]] {
   const cfg = readCfgTuple();
   const folders = getFileWsFolders();
   const workspaceDirs = folders.map((folder) => folder.uri.fsPath);
   return [
     resolveCorexBinary(cfg[4], { workspaceDirs }),
     isInternalCoreEnabled(cfg[5], workspaceDirs, fallbackFiles),
-    workspaceDirs,
-    folders.map((folder) => ({ name: folder.name, uri: readDocUri(folder) })),
+    workspaceDirs[0] ?? (fallbackFiles[0] && pathDirname(fallbackFiles[0])),
+    folders.map((folder) => ({ name: folder.name, uri: folder.uri.toString() })),
   ];
 }
 
@@ -483,24 +507,34 @@ function buildListMapper<T, R>(
 }
 
 /**
- * Returns `true` when `icon` represents an error or warning fault state.
+ * Returns the VS Code `editorError-foreground` or `editorWarning-foreground` token suffix.
  *
- * @param icon   Status-bar Codicon identifier.
+ * @param isErr   When truthy, selects `'Error'`; otherwise `'Warning'`.
  */
-function isFaultIcon(icon?: StatusIcon): boolean {
-  return icon === ICON_ERR || icon === ICON_WARN;
+function diagFg(isErr?: boolean): string {
+  return `${EDITOR_WORD}${isErr ? 'Error' : 'Warning'}-foreground`;
 }
 
 /**
- * Wraps `content` in `<span style="color:var(--vscode-<token>);">` outside High Contrast themes.
+ * Narrows `rawVal` to `string | undefined`.
+ *
+ * @param rawVal   Untrusted string candidate.
+ */
+function optStr(rawVal: unknown): string | undefined {
+  return isStr(rawVal) ? rawVal : undefined;
+}
+
+/**
+ * Wraps `content` (and inline code pills) in `<span style="color:var(--vscode-<token>);">` outside High Contrast themes.
  *
  * @param content   Markdown or HTML fragment to tint.
- * @param token     VS Code CSS theme color variable suffix (`'descriptionForeground'` by default).
+ * @param token     VS Code CSS theme color variable suffix (`'list-deemphasizedForeground'` by default).
  */
-function wrapThemeSpan(content: string, token = 'descriptionForeground'): string {
-  return !token || (vsWindow.activeColorTheme?.kind ?? 2) > 2
+function wrapThemeSpan(content: string, token = 'list-deemphasizedForeground'): string {
+  const open = `<span style="color:var(--vscode-${token});">`;
+  return !token || (vsWindow.activeColorTheme?.kind as number) > 2
     ? content
-    : `<span style="color:var(--vscode-${token});">${content}</span>`;
+    : `${open}${content.replaceAll(/`[^`\n]+`/g, (hit) => `<code>${open}${hit.slice(1, -1)}</span></code>`)}</span>`;
 }
 
 /**
@@ -525,8 +559,8 @@ function buildCmdLink(label: string, cmdId: string): string {
 function renderSvcRow(
   glyph: string,
   title: string,
-  detail: string,
-  color: string,
+  detail = '',
+  color = '',
   links?: string
 ): string {
   const head = wrapThemeSpan(`$(${glyph}) **${title}${detail ? `:** ${detail}` : '**'}`, color);
@@ -534,82 +568,26 @@ function renderSvcRow(
 }
 
 /**
- * Summarizes `[client, fmtMode, lspDetail, hintsStatus]` for the status bar and menu.
+ * Summarizes `[client, isFmtOn, lspDetail]` for the status bar and menu.
  *
  * @param summary   Primary status headline.
  */
 function describeServices(
-  summary = 'Inactive'
-): readonly [LspClientSession | undefined, string, string, string] {
+  summary = STOPPED_WORD
+): readonly [LspClientSession | undefined, boolean, string] {
   const cfg = readCfgTuple();
   const client = getRunningClient();
-  let lspDetail = cfg[1] ? summary : DISABLED_TEXT;
+  let lspDetail = DISABLED_TEXT;
   if (!isWsTrusted()) {
     lspDetail = UNTRUSTED_WORD;
   } else if (client) {
     lspDetail = `PID ${client.pid}`;
   } else if (isManuallyStopped) {
-    lspDetail = 'Stopped';
+    lspDetail = STOPPED_WORD;
+  } else if (cfg[1]) {
+    lspDetail = summary;
   }
-  return [
-    client,
-    isCorexActive() && cfg[2] ? ((client && 'LSP') ?? 'CLI') : '',
-    lspDetail,
-    cfg[3] ? 'On' : 'Off',
-  ];
-}
-
-/**
- * Formats the per-service Markdown rows (`Language Server` and `Formatter`) for the hover popover.
- *
- * @param icon        Active status icon.
- * @param summary     Primary status headline.
- * @param isFault     Whether `icon` is `'error'` or `'warning'`.
- * @param client      Running `LspClientSession`, if any.
- * @param isFmtOn     Whether document formatting is active.
- * @param lspDetail   Fallback secondary status text.
- */
-function buildSvcRows(
-  icon: StatusIcon,
-  summary: string,
-  isFault: boolean,
-  client: LspClientSession | undefined,
-  isFmtOn: boolean,
-  lspDetail: string
-): string {
-  const faultColor = isFault ? `editor${icon === ICON_ERR ? 'Error' : 'Warning'}-foreground` : '';
-  const isSpin = icon === ICON_SPIN;
-  let lspAct = isFault ? RESTART_LABEL : 'Start';
-  if (isSpin) {
-    lspAct = 'Stop';
-  }
-  const lspRow = client
-    ? renderSvcRow(
-        ICON_CHECK,
-        LANG_SERVER_TEXT,
-        '',
-        '',
-        `${buildCmdLink(RESTART_LABEL, CMD_RESTART)}${DOT_SEP}${buildCmdLink('Stop', CMD_STOP)}`
-      )
-    : renderSvcRow(
-        isFault || isSpin ? icon : ICON_OFF,
-        LANG_SERVER_TEXT,
-        isSpin ? summary : lspDetail,
-        faultColor,
-        buildCmdLink(lspAct, isSpin ? CMD_STOP : CMD_RESTART)
-      );
-  const isUntrusted = !isWsTrusted();
-  const fmtRow =
-    isUntrusted || (isFault && isFmtOn && !summary.startsWith('LSP'))
-      ? renderSvcRow(icon, FMT_WORD, isUntrusted ? UNTRUSTED_WORD : summary, faultColor)
-      : renderSvcRow(
-          isFmtOn ? ICON_CHECK : ICON_OFF,
-          FMT_WORD,
-          isFmtOn ? '' : DISABLED_TEXT,
-          '',
-          buildCmdLink(isFmtOn ? 'Disable' : 'Enable', CMD_FMT)
-        );
-  return `${lspRow}  \n${fmtRow}`;
+  return [client, isCorexActive() && cfg[2], lspDetail];
 }
 
 /**
@@ -623,25 +601,53 @@ function setStatus(icon: StatusIcon, summary: string): void {
     return;
   }
   lastStatusState = [icon, summary];
-  const [client, fmtMode, lspDetail, hintsStatus] = describeServices(summary);
-  const isFmtOn = Boolean(fmtMode);
-  const isFault = isFaultIcon(icon);
-  const pillIcon =
-    isFault || icon === ICON_SPIN
-      ? icon
-      : ([ICON_OFF, ICON_CHECK, 'check-all'] as const)[(client ? 1 : 0) + (isFmtOn ? 1 : 0)];
-  const rowsMd = buildSvcRows(icon, summary, isFault, client, isFmtOn, lspDetail);
-  const tooltip = assignProps(
-    new MarkdownString(
-      `**CoreX**${DOT_SEP}${summary} <sub>${wrapThemeSpan(`(ext v${extVersion})`)}</sub>\n\n${rowsMd}\n\n${buildCmdLink(`${INLAY_HINTS_LABEL}: ${hintsStatus}`, CMD_HINTS)}${DOT_SEP}${buildCmdLink(SETTINGS_LABEL, `${CMD_OPEN_SETTINGS}?%22${COREX_CONFIG_SECTION}%22`)}${DOT_SEP}${buildCmdLink('Output', CMD_OUTPUT)}`,
-      true
-    ),
-    { isTrusted: true, supportHtml: true }
+  const [client, isFmtOn, lspDetail] = describeServices(summary);
+  const trusted = isWsTrusted();
+  const isFault = icon === ICON_ERR || icon === ICON_WARN;
+  const isSpin = icon === ICON_SPIN;
+  const isSpecial = isFault || isSpin;
+  const faultColor = isFault ? diagFg(icon === ICON_ERR) : '';
+  const lspRow = client
+    ? renderSvcRow(
+        ICON_CHECK,
+        LANG_SERVER_TEXT,
+        '',
+        '',
+        `${buildCmdLink(RESTART_LABEL, CMD_RESTART)}${DOT_SEP}${buildCmdLink(STOP_WORD, CMD_STOP)}`
+      )
+    : renderSvcRow(
+        isSpecial ? icon : ICON_OFF,
+        LANG_SERVER_TEXT,
+        isSpin ? summary : lspDetail,
+        faultColor,
+        buildCmdLink(
+          isSpin ? STOP_WORD : ([START_WORD, RESTART_LABEL] as const)[Number(isFault) as 0 | 1],
+          isSpin ? CMD_STOP : CMD_RESTART
+        )
+      );
+  const fIdx = Number(isFmtOn) as 0 | 1;
+  const fmtRow =
+    !trusted || (isFault && isFmtOn && !summary.startsWith('LSP'))
+      ? renderSvcRow(icon, FMT_WORD, trusted ? summary : UNTRUSTED_WORD, faultColor)
+      : renderSvcRow(
+          ([ICON_OFF, ICON_CHECK] as const)[fIdx],
+          FMT_WORD,
+          ([DISABLED_TEXT, ''] as const)[fIdx],
+          '',
+          buildCmdLink(([ENABLE_WORD, DISABLE_WORD] as const)[fIdx], CMD_FMT)
+        );
+  const pillIcon = isSpecial
+    ? icon
+    : ([ICON_OFF, ICON_CHECK, 'check-all'] as const)[(Number(Boolean(client)) + fIdx) as 0 | 1 | 2];
+  const cfg = readCfgTuple();
+  const tooltip = mkHtmlMd(
+    `**${COREX_TITLE}**${DOT_SEP}${summary} <sub>${wrapThemeSpan(`(ext v${extVersion})`)}</sub>\n\n${lspRow}  \n${fmtRow}\n\n${buildCmdLink(`${INLAY_HINTS_LABEL}: ${cfg[3] ? 'On' : 'Off'}`, CMD_HINTS)}${DOT_SEP}${buildCmdLink(SETTINGS_LABEL, `${CMD_OPEN_SETTINGS}?%22${COREX_ID}%22`)}${DOT_SEP}${buildCmdLink('Output', CMD_OUTPUT)}`,
+    true
   );
   assignProps((statusBarItem ??= vsWindow.createStatusBarItem(2 as StatusBarAlignment, 100)), {
-    backgroundColor: isFault ? new ThemeColor(`statusBarItem.${icon}Background`) : undefined,
+    backgroundColor: isFault ? new VsColor(`statusBarItem.${icon}Background`) : undefined,
     command: CMD_STATUS,
-    text: `$(${pillIcon}) CoreX`,
+    text: `$(${pillIcon}) ${COREX_TITLE}`,
     tooltip,
   }).show();
 }
@@ -704,8 +710,9 @@ function toVsRange(range?: Partial<LspRange>): Range {
  * @param rawRange   Untrusted range field.
  */
 function tryVsRange(rawRange: unknown): Range | undefined {
-  return isRecord(rawRange) && isRecord(rawRange.start) && isRecord(rawRange.end)
-    ? toVsRange(rawRange as unknown as LspRange)
+  return isRecord((rawRange as Partial<LspRange> | undefined)?.start) &&
+    isRecord((rawRange as LspRange).end)
+    ? toVsRange(rawRange as LspRange)
     : undefined;
 }
 
@@ -722,37 +729,6 @@ function toVsLocation(location: LspLocation): Location {
 }
 
 /**
- * Converts a single `LspTextEdit` into a VS Code `TextEdit`.
- *
- * @param edit   LSP text edit record.
- */
-function toVsEdit(edit: LspTextEdit): TextEdit {
-  return new VsTextEdit(toVsRange(edit.range), isStr(edit.newText) ? edit.newText : '');
-}
-
-/**
- * Appends `TextEdit.setEndOfLine(EndOfLine.LF)` when `edits` is non-empty and `document.eol === EndOfLine.CRLF`.
- *
- * @param document   Formatted document.
- * @param edits      Converted text edits.
- */
-function appendLfEdit(document: TextDocument, edits: TextEdit[]): TextEdit[] {
-  if (edits[0] && (document.eol as number) === 2) {
-    edits.push(VsTextEdit.setEndOfLine(1 as EndOfLine));
-  }
-  return edits;
-}
-
-/**
- * Narrows `rawVal` to `string | undefined`.
- *
- * @param rawVal   Untrusted string field.
- */
-function readOptStr(rawVal: unknown): string | undefined {
-  return isStr(rawVal) ? rawVal : undefined;
-}
-
-/**
  * Converts an untrusted semantic tokens response into `SemanticTokens | null`.
  *
  * @param rawValue   Untrusted LSP semantic tokens payload.
@@ -761,7 +737,7 @@ function mapSemTokens(rawValue: unknown): SemanticTokens | null {
   return hasArrayProp(rawValue, 'data')
     ? new SemanticTokens(
         new Uint32Array(rawValue.data as readonly number[]),
-        readOptStr(rawValue.resultId)
+        optStr(rawValue.resultId)
       )
     : null;
 }
@@ -776,7 +752,7 @@ function pickTags<T extends number>(
   tags: readonly number[] | undefined,
   maxTag = 1
 ): T[] | undefined {
-  const valid = tags?.filter((tag) => tag === 1 || tag === maxTag) as T[] | undefined;
+  const valid = tags?.filter((tag) => tag > 0 && tag <= maxTag) as T[] | undefined;
   return valid?.[0] && valid;
 }
 
@@ -786,33 +762,29 @@ function pickTags<T extends number>(
  * @param items   LSP diagnostics for a single document.
  */
 function toVsDiagnostics(items: readonly LspDiagnostic[]): Diagnostic[] {
-  return items.map(
-    ({
-      code,
-      message,
-      range,
-      relatedInformation,
-      severity = 1,
-      source = COREX_CONFIG_SECTION,
-      tags,
-    }) =>
-      assignProps(
-        new Diagnostic(toVsRange(range), message, shiftEnum(severity, 3) as DiagnosticSeverity),
-        {
-          code,
-          relatedInformation: relatedInformation?.map(
-            ({ location, message: relMsg }) =>
-              new DiagnosticRelatedInformation(toVsLocation(location), relMsg)
-          ),
-          source,
-          tags: pickTags<DiagnosticTag>(tags, 2),
-        }
-      )
+  return items.map((item) =>
+    assignProps(
+      new Diagnostic(
+        toVsRange(item.range),
+        item.message,
+        shiftEnum(item.severity ?? 1, 3) as DiagnosticSeverity
+      ),
+      {
+        code: item.code,
+        relatedInformation: item.relatedInformation?.map(
+          (rel) => new DiagnosticRelatedInformation(toVsLocation(rel.location), rel.message)
+        ),
+        source: item.source ?? COREX_ID,
+        tags: pickTags<DiagnosticTag>(item.tags, 2),
+      }
+    )
   );
 }
 
 /** Shared validator mapping an untrusted `LspTextEdit[]` array into `TextEdit[] | null`. */
-const mapEditList = buildListMapper(toVsEdit);
+const mapEditList = buildListMapper(
+  (edit: LspTextEdit) => new VsTextEdit(toVsRange(edit.range), optStr(edit.newText) ?? '')
+);
 
 /** Shared validator mapping an untrusted `LspLocation[]` array into `Location[] | null`. */
 const mapLocationList = buildListMapper(toVsLocation);
@@ -822,24 +794,16 @@ const mapLocationList = buildListMapper(toVsLocation);
  *
  * @param rawSym   Hierarchical LSP document symbol node.
  */
-function toVsDocSymbol({
-  children,
-  detail = '',
-  kind,
-  name,
-  range,
-  selectionRange,
-  tags,
-}: LspDocumentSymbol): DocumentSymbol {
+function toVsDocSymbol(rawSym: LspDocumentSymbol): DocumentSymbol {
   return assignProps(
     new DocumentSymbol(
-      name,
-      detail,
-      shiftEnum(kind, 25) as SymbolKind,
-      toVsRange(range),
-      toVsRange(selectionRange)
+      rawSym.name,
+      rawSym.detail ?? '',
+      shiftEnum(rawSym.kind, 25) as SymbolKind,
+      toVsRange(rawSym.range),
+      toVsRange(rawSym.selectionRange)
     ),
-    { children: children?.map(toVsDocSymbol) ?? [], tags: pickTags<SymbolTag>(tags) }
+    { children: rawSym.children?.map(toVsDocSymbol) ?? [], tags: pickTags<SymbolTag>(rawSym.tags) }
   );
 }
 
@@ -850,21 +814,19 @@ function toVsDocSymbol({
  */
 function toVsDoc(docVal: unknown): string | MarkdownString | undefined {
   if (!isRecord(docVal) || !isStr(docVal.value)) {
-    return readOptStr(docVal);
+    return optStr(docVal);
   }
   const rawMd = docVal.value;
-  if (docVal.kind !== 'markdown') {
-    return rawMd;
-  }
-  const splitAt = rawMd.lastIndexOf('\n\n---\n\n') + 7;
-  const foot =
-    splitAt > 6 && '✓⚠'.includes(rawMd[splitAt] as string)
-      ? wrapThemeSpan(rawMd.slice(splitAt).replaceAll('\n\n', '<br>'))
-      : '';
-  return assignProps(
-    new MarkdownString(foot ? `${rawMd.slice(0, splitAt)}<sub>${foot}</sub>` : rawMd),
-    { supportHtml: true }
-  );
+  return docVal.kind === 'markdown'
+    ? mkHtmlMd(
+        rawMd
+          .replaceAll(/[⚠✗] [^\n •<]+/g, (hit) => wrapThemeSpan(hit, diagFg(hit[0] === '✗')))
+          .replaceAll(
+            /<sub>[\s\S]*?<\/sub>/g,
+            (hit) => `<sub>${wrapThemeSpan(hit.slice(5, -6))}</sub>`
+          )
+      )
+    : rawMd;
 }
 
 /**
@@ -877,7 +839,7 @@ function toVsWorkspaceEdit(rawEdit: unknown): WorkspaceEdit | null {
   if (changes !== undefined && !isRecord(changes)) {
     return null;
   }
-  const edit = new WorkspaceEdit();
+  const edit = new VsWsEdit();
   for (const [uri, rawEdits] of Object.entries(changes ?? {})) {
     const mappedEdits = isValidUri(uri) && mapEditList(rawEdits);
     if (mappedEdits) {
@@ -912,7 +874,7 @@ function syncOpenedDoc(document: TextDocument): void {
     if (
       !openDocVersions.has(uri) &&
       notifyTextDocument(client, 'didOpen', uri, {
-        languageId: COREX_CONFIG_SECTION,
+        languageId: COREX_ID,
         text: document.getText(),
         version: document.version,
       })
@@ -929,7 +891,7 @@ function syncOpenedDoc(document: TextDocument): void {
  * @param client     Optional running `LspClientSession`.
  */
 function closeTrackedDoc(document: TextDocument, client = getRunningClient()): void {
-  const uri = readDocUri(document);
+  const uri = document.uri.toString();
   pullResultIds.delete(uri);
   diagnosticCollection?.delete(document.uri);
   if (openDocVersions.delete(uri) && client) {
@@ -988,14 +950,9 @@ function queryDoc<R>(
   mapFn: (rawValue: unknown) => R | null,
   errMode: QueryErrorMode = 0
 ): Promise<R | null> | null {
-  return isCorexFileDoc(document)
-    ? requestLsp(
-        TEXT_DOC_PREFIX + subMethod,
-        withDocUri(readDocUri(document), extra),
-        token,
-        mapFn,
-        errMode
-      )
+  const uri = validCxUri(document);
+  return uri
+    ? requestLsp(TEXT_DOC_PREFIX + subMethod, withDocUri(uri, extra), token, mapFn, errMode)
     : null;
 }
 
@@ -1023,14 +980,20 @@ function queryPos<R>(
 }
 
 /**
- * Refreshes diagnostics across all currently open `.cx` tabs (optionally skipping `excludedUri`).
+ * Refreshes diagnostics, semantic tokens, and inlay hints across open `.cx` tabs.
  *
  * @param excludedUri   Optional URI already updated by `didSave` push diagnostics.
  */
 function refreshSiblingDocs(excludedUri?: string): void {
   const client = getRunningClient();
-  for (const [uri, ver] of client ? openDocVersions : []) {
-    if (client && uri !== excludedUri) {
+  if (!client) {
+    return;
+  }
+  if (!excludedUri || openDocVersions.size > 1) {
+    inlayHintsEmitter?.fire();
+  }
+  for (const [uri, ver] of openDocVersions) {
+    if (uri !== excludedUri) {
       const reqParams = withDocUri(uri, { previousResultId: pullResultIds.get(uri) });
       runDetached(
         client.request(`${TEXT_DOC_PREFIX}diagnostic`, reqParams).then((report) => {
@@ -1051,18 +1014,18 @@ function refreshSiblingDocs(excludedUri?: string): void {
 // --------------------- Language Providers ---------------------
 
 /**
- * Expands `'#'` into `'Document'` and removes plural `'*'` markers.
+ * Expands `'#'` into `'Document'` and strips `'!'` / `'*'` markers.
  *
- * @param kind   Provider base name with optional `'#'` prefix or trailing `'*'`.
+ * @param kind   Provider base name with optional `'!'` change-event, `'#'` prefix, or `'*'` plural marker.
  */
 function cleanProviderKind(kind: string): string {
-  return kind.replace('#', DOC_WORD).replace('*', '');
+  return kind.replaceAll(/[!*]/g, '').replace('#', DOC_WORD);
 }
 
 /**
- * Registers a `vscode.languages.register<kind>Provider` (`'#'` = `'Document'`, trailing `'*'` = plural `'s'`).
+ * Registers a `vscode.languages.register<kind>Provider` (`'!'` attaches `inlayHintsEmitter`, `'#'` = `'Document'`, `'*'` = `'s'`).
  *
- * @param kind       VS Code provider base name (`'#'` expands to `'Document'`).
+ * @param kind       VS Code provider base name.
  * @param provider   Provider object or single-method callback function.
  * @param extra      Optional trailing registration arguments (trigger chars, metadata).
  */
@@ -1071,10 +1034,15 @@ function registerLangProvider(kind: string, provider: unknown, ...extra: unknown
   return (vsLangs as unknown as Record<string, (...rest: unknown[]) => Disposable>)[
     `register${fullKind}Provider`
   ]?.(
-    ...(fullKind === 'WorkspaceSymbol' ? [] : [COREX_SELECTOR]),
-    typeof provider === 'function'
-      ? { [`provide${fullKind}${kind.endsWith('*') ? 's' : ''}`]: provider }
-      : provider,
+    ...(fullKind[0] === 'W' ? [] : [{ language: COREX_ID, scheme: FILE_SCHEME }]),
+    {
+      ...(kind[0] === '!' && {
+        [`onDidChange${fullKind.replace(DOC_WORD, '')}`]: inlayHintsEmitter?.event,
+      }),
+      ...(typeof provider === 'function'
+        ? { [`provide${fullKind}${kind.endsWith('*') ? 's' : ''}`]: provider }
+        : (provider as Record<string, unknown>)),
+    },
     ...extra
   ) as Disposable;
 }
@@ -1111,54 +1079,53 @@ function syncFormatProviders(): void {
 
   formatProviderSubs.push(
     registerLangProvider(
-      '#FormattingEdit*',
+      `#${FMT_BASE}tingEdit*`,
       async (document: TextDocument, options: unknown, token: CancellationToken) => {
-        if (!isCorexActive() || !isCorexFileDoc(document)) {
+        if (!isCorexActive() || !validCxUri(document)) {
           return null;
         }
-        const edits =
-          readCfgTuple()[1] &&
-          (await queryDoc(document, 'formatting', { options }, token, mapEditList));
-        if (edits || isCanceled(token) || getRunningClient()) {
-          return edits ? appendLfEdit(document, edits) : null;
-        }
-        const [binaryRes, isInternalCore] = resolveToolchain([document.uri.fsPath]);
-        if (!binaryRes.isFound) {
-          logWarn(BINARY_NOT_FOUND_MSG);
-          return null;
-        }
-        const originalText = document.getText();
-        const formattedText = await runCorexFmtCli(
-          binaryRes.binaryPath,
-          originalText,
-          isInternalCore,
-          token
-        );
-        return formattedText === null
-          ? null
-          : appendLfEdit(
-              document,
+        let edits = readCfgTuple()[1]
+          ? await queryDoc(document, 'formatting', { options }, token, mapEditList)
+          : null;
+        if (!edits && !isCanceled(token) && !getRunningClient()) {
+          const [binaryRes, isInternalCore] = resolveToolchain([document.uri.fsPath]);
+          if (!binaryRes.isFound) {
+            logWarn(BINARY_NOT_FOUND_MSG);
+            return null;
+          }
+          const originalText = document.getText();
+          const formattedText = await runCorexFmtCli(
+            binaryRes.binaryPath,
+            originalText,
+            isInternalCore,
+            token
+          );
+          if (formattedText !== null) {
+            edits =
               originalText === formattedText
                 ? []
-                : [new VsTextEdit(new VsRange(0, 0, document.lineCount, 0), formattedText)]
-            );
+                : [new VsTextEdit(new VsRange(0, 0, document.lineCount, 0), formattedText)];
+          }
+        }
+        if (edits?.[0] && (document.eol as number) === 2) {
+          edits.push(VsTextEdit.setEndOfLine(1 as EndOfLine));
+        }
+        return edits || null;
       }
     ),
-    ...(cfg[1]
-      ? [
-          registerLangProvider(
-            '#RangeFormattingEdit*',
-            (document: TextDocument, range: Range, options: unknown, token: CancellationToken) =>
-              queryDoc(
-                document,
-                'rangeFormatting',
-                { ...toRangeParam(range), options },
-                token,
-                mapEditList
-              )
-          ),
-        ]
-      : [])
+    cfg[1]
+      ? registerLangProvider(
+          `#Range${FMT_BASE}tingEdit*`,
+          (document: TextDocument, range: Range, options: unknown, token: CancellationToken) =>
+            queryDoc(
+              document,
+              'rangeFormatting',
+              { ...toRangeParam(range), options },
+              token,
+              mapEditList
+            )
+        )
+      : undefined
   );
 }
 
@@ -1202,9 +1169,7 @@ function showErrorPrompt(message: string, primaryButton: string, onPrimary: () =
 /** Clears open-document tracking maps and diagnostics without touching `sessionPromise`. */
 function clearSessionTracking(): void {
   activeClient = undefined;
-  openDocVersions.clear();
-  pullResultIds.clear();
-  diagnosticCollection?.clear();
+  [openDocVersions, pullResultIds, diagnosticCollection].map((store) => store?.clear());
 }
 
 /**
@@ -1216,45 +1181,6 @@ function clearSessionTracking(): void {
 function reportErrorStatus(message: string, error?: unknown): void {
   setStatus(ICON_ERR, message);
   logError(message, error);
-}
-
-/**
- * Updates the status bar when `corex lsp` is intentionally inactive or gated by Workspace Trust.
- *
- * @param cfg   Current validated configuration tuple.
- */
-function applyInactiveStatus(cfg: ExtensionConfigTuple): void {
-  if (!isWsTrusted()) {
-    setStatus(ICON_WARN, `${UNTRUSTED_WORD}.`);
-  } else if (cfg[0]) {
-    setStatus(
-      isManuallyStopped ? ICON_OFF : ICON_CHECK,
-      isManuallyStopped ? 'Stopped.' : (cfg[2] && 'Format only') || 'Off'
-    );
-  } else {
-    statusBarItem?.hide();
-  }
-}
-
-/**
- * Surfaces a missing or invalid `corex` binary on the status bar and deduplicated toast prompt.
- *
- * @param binaryRes        Missing binary resolution record.
- * @param configuredPath   Raw `corex.executablePath` setting value.
- */
-function reportMissingBinary(binaryRes: BinaryResolutionResult, configuredPath: string): void {
-  if (!binaryRes.isFound && binaryRes.reason === NOT_FOUND_REASON) {
-    setStatus(ICON_WARN, BINARY_NOT_FOUND_MSG);
-    logWarn(BINARY_NOT_FOUND_MSG);
-  } else if (!binaryRes.isFound) {
-    const candidate = binaryRes.configuredCandidate ?? configuredPath;
-    const msg = `Missing: ${candidate}`;
-    reportErrorStatus(msg);
-    if (lastMissingKey !== candidate) {
-      lastMissingKey = candidate;
-      showErrorPrompt(msg, SETTINGS_LABEL, () => openCorexSettings(EXEC_PATH_KEY));
-    }
-  }
 }
 
 /**
@@ -1274,7 +1200,7 @@ function ensureLspProviders(client: LspClientSession): void {
   const fullSemMethod = `provide${DOC_WORD}${SEM_TOKENS}`;
   lspProviderSubs.push(
     registerLangProvider(
-      `#${SEM_TOKENS}`,
+      `!#${SEM_TOKENS}`,
       {
         [fullSemMethod]: (document: TextDocument, token: CancellationToken) =>
           querySem(document, 'full', {}, token),
@@ -1292,10 +1218,14 @@ function ensureLspProviders(client: LspClientSession): void {
               hasArrayProp(rawValue, 'edits')
                 ? new SemanticTokensEdits(
                     (rawValue.edits as readonly LspSemanticTokensEdit[]).map(
-                      ({ data, deleteCount, start }) =>
-                        new SemanticTokensEdit(start, deleteCount, data && new Uint32Array(data))
+                      (ed) =>
+                        new SemanticTokensEdit(
+                          ed.start,
+                          ed.deleteCount,
+                          ed.data && new Uint32Array(ed.data)
+                        )
                     ),
-                    readOptStr(rawValue.resultId)
+                    optStr(rawValue.resultId)
                   )
                 : mapSemTokens(rawValue)
           ),
@@ -1312,7 +1242,7 @@ function ensureLspProviders(client: LspClientSession): void {
       const content = isRecord(rawValue) && toVsDoc(rawValue.contents);
       return content ? new Hover(content, tryVsRange(rawValue.range)) : null;
     }),
-    ...['', 'Type'].map((prefix) =>
+    ...splitCsv(',Type').map((prefix) =>
       registerPosProvider(
         `${prefix}Definition`,
         (rawValue) =>
@@ -1344,22 +1274,21 @@ function ensureLspProviders(client: LspClientSession): void {
     registerLangProvider('#Symbol*', (document: TextDocument, token: CancellationToken) =>
       queryDoc(document, 'documentSymbol', {}, token, buildListMapper(toVsDocSymbol))
     ),
-    registerLangProvider('WorkspaceSymbol*', (query: string, token: CancellationToken) =>
+    registerLangProvider(`${WS_WORD}Symbol*`, (query: string, token: CancellationToken) =>
       requestLsp(
-        'workspace/symbol',
+        `${WS_LOWER}/symbol`,
         { query },
         token,
-        buildListMapper(
-          ({ containerName = '', kind, location, name, tags }: LspSymbolInformation) =>
-            assignProps(
-              new SymbolInformation(
-                name,
-                shiftEnum(kind, 25) as SymbolKind,
-                containerName,
-                toVsLocation(location)
-              ),
-              { tags: pickTags<SymbolTag>(tags) }
-            )
+        buildListMapper((sym: LspSymbolInformation) =>
+          assignProps(
+            new SymbolInformation(
+              sym.name,
+              shiftEnum(sym.kind, 25) as SymbolKind,
+              sym.containerName ?? '',
+              toVsLocation(sym.location)
+            ),
+            { tags: pickTags<SymbolTag>(sym.tags) }
+          )
         )
       )
     ),
@@ -1369,23 +1298,23 @@ function ensureLspProviders(client: LspClientSession): void {
         const rawItems = hasArrayProp(rawValue, 'items') ? rawValue.items : rawValue;
         return isArray(rawItems)
           ? new CompletionList(
-              (rawItems as readonly LspCompletionItem[]).map(
-                ({ detail, documentation, insertText, kind, label, tags, textEdit }, i) =>
-                  assignProps(
-                    new CompletionItem(
-                      label,
-                      kind ? (shiftEnum(kind, 24) as CompletionItemKind) : undefined
-                    ),
-                    {
-                      detail,
-                      documentation: toVsDoc(documentation),
-                      insertText: textEdit?.newText ?? insertText,
-                      range: textEdit && toVsRange(textEdit.range),
-                      sortText: `${1e5 + i}`,
-                      tags: pickTags<CompletionItemTag>(tags),
-                    }
-                  )
-              ),
+              (rawItems as readonly LspCompletionItem[]).map((item, i) => {
+                const te = item.textEdit;
+                return assignProps(
+                  new CompletionItem(
+                    item.label,
+                    item.kind ? (shiftEnum(item.kind, 24) as CompletionItemKind) : undefined
+                  ),
+                  {
+                    detail: item.detail,
+                    documentation: toVsDoc(item.documentation),
+                    insertText: te?.newText ?? item.insertText,
+                    range: te && toVsRange(te.range),
+                    sortText: `${1e5 + i}`,
+                    tags: pickTags<CompletionItemTag>(item.tags),
+                  }
+                );
+              }),
               Boolean((rawValue as { isIncomplete?: unknown }).isIncomplete)
             )
           : null;
@@ -1399,26 +1328,27 @@ function ensureLspProviders(client: LspClientSession): void {
           ? assignProps(new SignatureHelp(), {
               activeParameter: toNonNegInt(rawValue.activeParameter),
               activeSignature: toNonNegInt(rawValue.activeSignature),
-              signatures: (rawValue.signatures as readonly LspSignatureInformation[]).map(
-                ({ activeParameter, documentation, label, parameters = [] }) =>
-                  assignProps(new SignatureInformation(label, toVsDoc(documentation)), {
-                    activeParameter,
-                    parameters: parameters.map(
-                      ({ documentation: paramDoc, label: paramLabel }) =>
+              signatures: (rawValue.signatures as readonly LspSignatureInformation[]).map((sig) =>
+                assignProps(new SignatureInformation(sig.label, toVsDoc(sig.documentation)), {
+                  activeParameter: sig.activeParameter,
+                  ...(sig.parameters && {
+                    parameters: sig.parameters.map(
+                      (param) =>
                         new ParameterInformation(
-                          paramLabel as string | [number, number],
-                          toVsDoc(paramDoc)
+                          param.label as string | [number, number],
+                          toVsDoc(param.documentation)
                         )
                     ),
-                  })
+                  }),
+                })
               ),
             })
           : null,
       ...'(,['
     ),
-    registerLangProvider('InlayHints', {
-      onDidChangeInlayHints: inlayHintsEmitter.event,
-      provideInlayHints: (document: TextDocument, range: Range, token: CancellationToken) =>
+    registerLangProvider(
+      '!InlayHints',
+      (document: TextDocument, range: Range, token: CancellationToken) =>
         readCfgTuple()[3]
           ? queryDoc(
               document,
@@ -1429,18 +1359,15 @@ function ensureLspProviders(client: LspClientSession): void {
                 const pos = toVsPos(rawHint.position);
                 return assignProps(new InlayHint(pos, rawHint.label), {
                   ...rawHint,
-                  kind:
-                    rawHint.kind === 1 || rawHint.kind === 2
-                      ? (rawHint.kind as InlayHintKind)
-                      : undefined,
+                  kind: pickTags<InlayHintKind>([rawHint.kind as number], 2)?.[0],
                   position: pos,
                   textEdits: mapEditList(rawHint.textEdits) ?? undefined,
                   tooltip: toVsDoc(rawHint.tooltip),
                 });
               })
             )
-          : [],
-    }),
+          : []
+    ),
     registerLangProvider(
       'CodeActions',
       (document: TextDocument, range: Range, _context: unknown, token: CancellationToken) =>
@@ -1449,11 +1376,12 @@ function ensureLspProviders(client: LspClientSession): void {
           'codeAction',
           toRangeParam(range, true),
           token,
-          buildListMapper(({ diagnostics, edit, isPreferred, title }: LspCodeAction) =>
-            assignProps(new CodeAction(title, QUICK_FIX_KIND), {
-              diagnostics: diagnostics && toVsDiagnostics(diagnostics),
-              edit: toVsWorkspaceEdit(edit) ?? undefined,
-              isPreferred,
+          buildListMapper((act: LspCodeAction) =>
+            assignProps(new CodeAction(act.title, QUICK_FIX_KIND), {
+              ...act,
+              diagnostics: act.diagnostics && toVsDiagnostics(act.diagnostics),
+              edit: toVsWorkspaceEdit(act.edit) ?? undefined,
+              kind: QUICK_FIX_KIND,
             })
           )
         ),
@@ -1467,9 +1395,9 @@ function ensureLspProviders(client: LspClientSession): void {
           return range ? { placeholder: rawValue.placeholder as string, range } : null;
         });
         if (!prep && !isCanceled(token)) {
-          throw new Error('Cannot rename.');
+          throw new Error('No rename');
         }
-        return prep ?? undefined;
+        return prep;
       },
       provideRenameEdits: (
         document: TextDocument,
@@ -1479,6 +1407,25 @@ function ensureLspProviders(client: LspClientSession): void {
       ) => queryPos(document, 'rename', position, token, toVsWorkspaceEdit, { newName }, 2),
     })
   );
+}
+
+/**
+ * Updates the status bar when `corex lsp` is untrusted, disabled, or manually stopped.
+ *
+ * @param cfg   Current configuration tuple.
+ */
+function applyInactiveStatus(cfg: ExtensionConfigTuple): void {
+  disposeList(lspProviderSubs);
+  if (!isWsTrusted()) {
+    setStatus(ICON_WARN, `${UNTRUSTED_WORD}.`);
+  } else if (cfg[0]) {
+    setStatus(
+      isManuallyStopped ? ICON_OFF : ICON_CHECK,
+      isManuallyStopped ? `${STOPPED_WORD}.` : (cfg[2] && `${FMT_BASE} only`) || 'Off'
+    );
+  } else {
+    statusBarItem?.hide();
+  }
 }
 
 /**
@@ -1495,43 +1442,52 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
   } else if (mode === 2) {
     isManuallyStopped = true;
   }
-  sessionGen += 1;
-  const gen = sessionGen;
   const prevPromise = sessionPromise;
-  sessionPromise = (async (): Promise<LspClientSession | undefined> => {
+  let curPromise: Promise<LspClientSession | undefined> | undefined = undefined;
+  curPromise = (async (): Promise<LspClientSession | undefined> => {
     await prevPromise.catch(noop);
     armTimer(1, 0);
     const prevClient = activeClient;
     clearSessionTracking();
     await prevClient?.stop();
     const cfg = readCfgTuple();
-    if (isDeactivated || gen !== sessionGen) {
+    if (isDeactivated || sessionPromise !== curPromise) {
       return undefined;
     }
     syncFormatProviders();
     if (!isCorexActive() || !cfg[1] || isManuallyStopped) {
-      disposeList(lspProviderSubs);
       applyInactiveStatus(cfg);
       return undefined;
     }
 
-    const openCxPaths = getOpenCxDocs().map((doc) => doc.uri.fsPath);
-    const [binaryRes, isInternalCore, workspaceDirs, workspaceFolders] =
-      resolveToolchain(openCxPaths);
+    const [binaryRes, isInternalCore, cwd, workspaceFolders] = resolveToolchain(
+      vsWorkspace.textDocuments.filter(validCxUri).map((doc) => doc.uri.fsPath)
+    );
     if (!binaryRes.isFound) {
-      reportMissingBinary(binaryRes, cfg[4]);
+      if (binaryRes.reason === NOT_FOUND_REASON) {
+        setStatus(ICON_WARN, BINARY_NOT_FOUND_MSG);
+        logWarn(BINARY_NOT_FOUND_MSG);
+      } else {
+        const candidate = binaryRes.configuredCandidate ?? cfg[4];
+        const msg = `Missing ${candidate}`;
+        reportErrorStatus(msg);
+        if (lastMissingKey !== candidate) {
+          lastMissingKey = candidate;
+          showErrorPrompt(msg, SETTINGS_LABEL, () => openCorexSettings(CFG_KEYS[4]));
+        }
+      }
       return undefined;
     }
 
     lastMissingKey = undefined;
-    const { binaryPath } = binaryRes;
-    setStatus(ICON_SPIN, 'Starting…');
-    logInfo(`Start ${binaryPath}`);
+    const binPath = binaryRes.binaryPath;
+    setStatus(ICON_SPIN, 'Start…');
+    logInfo(binPath);
 
     try {
       const client = await startLspClient({
-        binaryPath,
-        cwd: workspaceDirs[0] ?? (openCxPaths[0] && pathDirname(openCxPaths[0])),
+        binaryPath: binPath,
+        cwd,
         isInternalCore,
         onExit: (exitCode, signal, isUnexpected) => {
           if (!isUnexpected || activeClient !== client || isDeactivated) {
@@ -1542,26 +1498,26 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
           while ((crashTimestamps[0] ?? now) < now - 60_000) {
             crashTimestamps.shift();
           }
-          logError(`Exit ${exitCode}/${signal}`);
+          logError(`${exitCode}/${signal}`);
           if (crashTimestamps.push(now) > 4) {
-            const msg = 'LSP crashed.';
+            const msg = 'LSP crash';
             reportErrorStatus(msg);
             showErrorPrompt(msg, RESTART_LABEL, () => execVsCmd(CMD_RESTART));
             return;
           }
-          const delay = 250 * 2 ** (crashTimestamps.length - 1);
-          setStatus(ICON_SPIN, `Retry in ${delay} ms…`);
+          const delay = 125 * 2 ** crashTimestamps.length;
+          setStatus(ICON_SPIN, `Retry (${delay}ms)…`);
           armTimer(1, delay, () => runDetached(reconcileSession()));
         },
         onProtocolError: logWarn,
-        onPublishDiagnostics: ({ diagnostics, uri, version }: LspPublishDiagnosticsParams) => {
+        onPublishDiagnostics: (params: LspPublishDiagnosticsParams) => {
           if (activeClient === client) {
-            const targetUri = VsUri.parse(uri);
+            const targetUri = VsUri.parse(params.uri);
             const canonicalUri = targetUri.toString();
             pullResultIds.delete(canonicalUri);
             const knownVer = openDocVersions.get(canonicalUri);
-            if (knownVer !== undefined && (version === undefined || version >= knownVer)) {
-              publishDocDiags(targetUri, diagnostics);
+            if (knownVer !== undefined && (params.version ?? knownVer) >= knownVer) {
+              publishDocDiags(targetUri, params.diagnostics);
             }
           }
         },
@@ -1571,54 +1527,52 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
         workspaceFolders,
       });
 
-      if (isDeactivated || gen !== sessionGen) {
+      if (isDeactivated || sessionPromise !== curPromise) {
         await client.stop();
         return undefined;
       }
 
       activeClient = client;
       ensureLspProviders(client);
-      for (const doc of getOpenCxDocs()) {
-        syncOpenedDoc(doc);
-      }
+      vsWorkspace.textDocuments.filter(validCxUri).map(syncOpenedDoc);
       inlayHintsEmitter?.fire();
 
       const serverVer = `v${client.initializeResult.serverInfo?.version ?? '0.1.0'}`;
       setStatus(ICON_CHECK, serverVer);
-      logInfo(`LSP ${serverVer}`);
+      logInfo(serverVer);
       return client;
     } catch (error: unknown) {
-      if (!isDeactivated && gen === sessionGen) {
-        reportErrorStatus('LSP failed.', error);
+      if (!isDeactivated && sessionPromise === curPromise) {
+        reportErrorStatus('LSP fail', error);
       }
       return undefined;
     }
   })();
-  return sessionPromise;
+  return (sessionPromise = curPromise);
 }
 
 /**
- * Updates a boolean `corex.<key>` setting in user configuration.
+ * Updates or toggles the boolean `corex.*` setting at `CFG_KEYS[idx]` in user configuration.
  *
- * @param key       Setting key under `corex.*`.
- * @param nextVal   New boolean value to persist.
+ * @param idx       Tuple and `CFG_KEYS` index (`1 = lsp.enable`, `2 = format.enable`, `3 = inlayHints.enable`).
+ * @param nextVal   Explicit boolean value (`!readCfgTuple()[idx]` toggle when omitted).
  */
-function updateCorexBool(key: string, nextVal: boolean): Thenable<void> {
-  return getCorexWorkspaceConfig().update(key, nextVal, true);
+function updateCorexBool(idx: 1 | 2 | 3, nextVal = !readCfgTuple()[idx]): Thenable<void> {
+  return getCorexWorkspaceConfig().update(CFG_KEYS[idx], nextVal, true);
 }
 
 /**
- * Encodes a 0-based `Position` (`character < 10^8`) into a monotonic comparable integer key.
+ * Encodes a `Position` (`character < 10^8`) into a monotonic comparable integer key.
  *
  * @param pos   VS Code UTF-16 position.
  */
 function encodePosKey(pos: Position): number {
-  return pos.line * 1e8 + pos.character;
+  return pos.line * 1e8 + charCol(pos);
 }
 
 /** Applies all non-overlapping `isPreferred` (`MachineApplicable`) quick-fix edits in the active `.cx` editor. */
 async function fixAllSafeIssues(): Promise<boolean> {
-  const doc = vsWindow.activeTextEditor?.document;
+  const doc = activeEd()?.document;
   const rawActions =
     doc &&
     (await queryDoc(
@@ -1626,24 +1580,22 @@ async function fixAllSafeIssues(): Promise<boolean> {
       'codeAction',
       toRangeParam(new VsRange(0, 0, doc.lineCount, 0), true),
       undefined,
-      (rawVal) => (isArray(rawVal) ? (rawVal as readonly LspCodeAction[]) : null)
+      buildListMapper((act: LspCodeAction) => act)
     ));
-  const merged = new WorkspaceEdit();
+  const merged = new VsWsEdit();
   for (const item of rawActions ?? []) {
     for (const [uri, nextEdits] of (item.isPreferred && toVsWorkspaceEdit(item.edit)?.entries()) ||
       []) {
       const prevEdits = merged.get(uri);
       if (
         nextEdits[0] &&
-        !nextEdits.some(({ range: rangeA }) => {
-          const startA = encodePosKey(rangeA.start);
-          return prevEdits.some(({ range: rangeB }) => {
-            const startB = encodePosKey(rangeB.start);
-            const endB = encodePosKey(rangeB.end);
-            return (
-              (startA < endB && startB < encodePosKey(rangeA.end)) ||
-              (startA === startB && startA === endB)
-            );
+        !nextEdits.some((editA) => {
+          const startA = encodePosKey(editA.range.start);
+          const endA = encodePosKey(editA.range.end);
+          return prevEdits.some((editB) => {
+            const startB = encodePosKey(editB.range.start);
+            const endB = encodePosKey(editB.range.end);
+            return (startA < endB && startB < endA) || (startA === startB && endA === endB);
           });
         })
       ) {
@@ -1662,11 +1614,11 @@ function triggerFreshReconcile(): void {
 /** Starts or restarts `corex lsp` on user command, warning if the workspace is untrusted. */
 async function restartFromCommand(): Promise<LspClientSession | undefined> {
   if (!isWsTrusted()) {
-    runDetached(vsWindow.showWarningMessage('Grant Workspace Trust to run CoreX.'));
+    runDetached(vsWindow.showWarningMessage(`Grant ${WS_WORD} Trust to run ${COREX_TITLE}.`));
     return undefined;
   }
   if (!readCfgTuple()[1]) {
-    await updateCorexBool(LSP_ENABLE_KEY, true);
+    await updateCorexBool(1, true);
   }
   return reconcileSession(1);
 }
@@ -1677,33 +1629,55 @@ function stopServerManually(): Promise<LspClientSession | undefined> | undefined
 }
 
 /**
- * Builds a command handler toggling a boolean `corex.*` setting at tuple index `idx`.
+ * Subscribes to `target.onDid<name>` (`'~'` = `'Change'`, `'#'` = `'TextDocument'`, `'$'` = `'TextEditor'`).
  *
- * @param key   Setting key under `corex.*`.
- * @param idx   Tuple index inside `readCfgTuple()`.
- */
-function bindBoolToggle(key: string, idx: 2 | 3): () => Thenable<void> {
-  return () => updateCorexBool(key, !readCfgTuple()[idx]);
-}
-
-/**
- * Subscribes to `target.onDid<name>` (`'#'` expands to `'TextDocument'`).
- *
- * @param target     VS Code `workspace`, `window`, or `FileSystemWatcher` event source.
- * @param name       Event suffix under `onDid` (`'#'` = `'TextDocument'`).
+ * @param name       Event suffix under `onDid`.
  * @param listener   Event callback.
+ * @param target     VS Code event source (`vsWorkspace` by default).
  */
 function subscribeDidEvent<T>(
-  target: unknown,
   name: string,
-  listener: (event: T) => unknown
+  listener: (event: T) => unknown,
+  target: unknown = vsWorkspace
 ): Disposable {
   return (target as Record<string, (cb: (event: T) => unknown) => Disposable>)[
-    `onDid${name.replace('~', 'Change').replace('#', `Text${DOC_WORD}`)}`
+    `onDid${name.replace('~', 'Change').replace('#', `Text${DOC_WORD}`).replace('$', 'TextEditor')}`
   ]?.(listener) as Disposable;
 }
 
 // --------------------- Editor Decorations ---------------------
+
+/**
+ * Scans `LINE_TOKEN_RX` tokens on `lineText` from `startCol`, skipping `r#"…"#` / `f#"…"#` bodies.
+ *
+ * @param lineText   Single source line without line terminators.
+ * @param startCol   Zero-based starting UTF-16 column.
+ * @param visit      Callback returning a non-`undefined` stop result when matched.
+ */
+function scanLineTokens<T>(
+  lineText: string,
+  startCol: number,
+  visit: (tokMatch: RegExpExecArray) => T | undefined
+): T | undefined {
+  LINE_TOKEN_RX.lastIndex = startCol;
+  for (
+    let tokMatch = LINE_TOKEN_RX.exec(lineText);
+    tokMatch;
+    tokMatch = LINE_TOKEN_RX.exec(lineText)
+  ) {
+    if (tokMatch[3]) {
+      const closeDelim = `"${tokMatch[4]}`;
+      const closeIdx = lineText.indexOf(closeDelim, LINE_TOKEN_RX.lastIndex);
+      LINE_TOKEN_RX.lastIndex = closeIdx === -1 ? lineText.length : closeIdx + closeDelim.length;
+    } else {
+      const hit = visit(tokMatch);
+      if (hit !== undefined) {
+        return hit;
+      }
+    }
+  }
+  return undefined;
+}
 
 /**
  * Creates a single-line `Range` spanning `[colStart, colStart + spanLen)` on `lineIdx`.
@@ -1721,15 +1695,15 @@ function createLineRange(lineIdx: number, colStart: number, spanLen = 0): Range 
  *
  * @param editor   Visible CoreX text editor (`languageId === 'corex'`).
  */
-function updateEditorDecorations(editor: TextEditor): void {
-  const { document, visibleRanges } = editor;
-  if (isDeactivated || document.languageId !== COREX_CONFIG_SECTION) {
+function updateEditorDecorations(editor?: TextEditor): void {
+  if (!isCxEd(editor)) {
     return;
   }
+  const doc = editor.document;
   editorDecos ??= [
     {
-      borderColor: new ThemeColor('editorIndentGuide.background1'),
-      borderStyle: 'dotted',
+      borderColor: new VsColor(`${EDITOR_WORD}IndentGuide.activeBackground1`),
+      borderStyle: 'solid',
       borderWidth: '0 0 0 1px',
     },
     { opacity: '0.58' },
@@ -1737,75 +1711,19 @@ function updateEditorDecorations(editor: TextEditor): void {
     TextEditorDecorationType,
     TextEditorDecorationType,
   ];
-  const [stripDeco, mutedDeco] = editorDecos;
 
   const stripRanges: Range[] = [];
   const mutedRanges: Range[] = [];
-  const lastDocLine = document.lineCount - 1;
+  const lastDocLine = doc.lineCount - 1;
   let prevVisEnd = -1;
   let scannedCount = 0;
 
-  for (const visibleRange of visibleRanges) {
+  for (const visibleRange of editor.visibleRanges) {
     const visEnd = numMin(lastDocLine, visibleRange.end.line);
     const emitStart = numMax(visibleRange.start.line, prevVisEnd + 1);
     const scanEnd = numMin(lastDocLine, visEnd + 256);
     let openLine = -1;
     let openHashes = '';
-
-    /** Appends connected strip-guide ranges at `colC` when `(openLine, closeLine)` has preserved leading spaces. */
-    function appendBlockGuides(closeLine: number, colC: number): void {
-      if (colC <= 0 || closeLine - openLine > 256) {
-        return;
-      }
-      const prevLen = stripRanges.length;
-      let hasExtraSpace = false;
-      for (let innerIdx = openLine + 1; innerIdx < closeLine; innerIdx += 1) {
-        const { text } = document.lineAt(innerIdx);
-        hasExtraSpace ||= text.charCodeAt(colC) === 32;
-        if (innerIdx >= emitStart && innerIdx <= visEnd && text.length >= colC) {
-          stripRanges.push(createLineRange(innerIdx, colC));
-        }
-      }
-      if (!hasExtraSpace) {
-        stripRanges.length = prevLen;
-      }
-    }
-
-    /** Scans non-comment, non-string tokens on `lineText` from `startCol`. */
-    function scanCodeTokens(
-      lineText: string,
-      lineIdx: number,
-      startCol: number
-    ): string | undefined {
-      const isEmittable = lineIdx >= emitStart && lineIdx <= visEnd;
-      const discardMatch = !startCol && isEmittable && PURE_DISCARD_RX.exec(lineText);
-      if (discardMatch) {
-        mutedRanges.push(
-          createLineRange(lineIdx, lineText.indexOf('_'), (discardMatch[1] as string).length)
-        );
-        return undefined;
-      }
-
-      LINE_TOKEN_RX.lastIndex = startCol;
-      for (
-        let tokMatch = LINE_TOKEN_RX.exec(lineText);
-        tokMatch;
-        tokMatch = LINE_TOKEN_RX.exec(lineText)
-      ) {
-        if (tokMatch[2]) {
-          return tokMatch[1] ?? '';
-        }
-        if (tokMatch[3]) {
-          const closeDelim = `"${tokMatch[4]}`;
-          const closeIdx = lineText.indexOf(closeDelim, LINE_TOKEN_RX.lastIndex);
-          LINE_TOKEN_RX.lastIndex =
-            closeIdx === -1 ? lineText.length : closeIdx + closeDelim.length;
-        } else if (tokMatch[5] && isEmittable) {
-          mutedRanges.push(createLineRange(lineIdx, tokMatch.index, tokMatch[5].length));
-        }
-      }
-      return undefined;
-    }
 
     for (
       let lineIdx = numMax(0, visibleRange.start.line - 256);
@@ -1813,43 +1731,142 @@ function updateEditorDecorations(editor: TextEditor): void {
       lineIdx += 1
     ) {
       scannedCount += 1;
-      const lineText = document.lineAt(lineIdx).text;
+      const lineText = doc.lineAt(lineIdx).text;
       let colIdx = 0;
 
       if (openLine >= 0) {
-        const closeMatch = CLOSE_MULTILINE_RX.exec(lineText);
+        // oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 25 KB bundle budget
+        const closeMatch = /^( *)"(#*)(?!\w)/.exec(lineText);
         if (closeMatch?.[2] === openHashes) {
-          appendBlockGuides(lineIdx, (closeMatch[1] as string).length);
+          const colC = (closeMatch[1] as string).length;
+          if (colC > 0 && lineIdx - openLine <= 256) {
+            for (
+              let i = numMax(openLine + 1, emitStart), stopAt = numMin(lineIdx, visEnd + 1);
+              i < stopAt;
+              i += 1
+            ) {
+              if (doc.lineAt(i).text[colC] === ' ') {
+                stripRanges.push(createLineRange(i, colC));
+              }
+            }
+          }
           openLine = -1;
           colIdx = closeMatch[0].length;
         }
       }
 
       if (openLine < 0) {
-        const nextHashes = scanCodeTokens(lineText, lineIdx, colIdx);
-        if (nextHashes !== undefined) {
-          openLine = lineIdx;
-          openHashes = nextHashes;
+        const isEmittable = lineIdx >= emitStart && lineIdx <= visEnd;
+        const discardMatch =
+          !colIdx &&
+          isEmittable &&
+          // oxlint-disable-next-line prefer-named-capture-group -- positional group avoids unmangleable group keys under 25 KB bundle budget
+          /^\s*(_\s*=\s*(?:[a-z][a-z0-9_]*|_\w+)\s*;)\s*(?:\/\/.*)?$/.exec(lineText);
+        if (discardMatch) {
+          mutedRanges.push(
+            createLineRange(lineIdx, lineText.indexOf('_'), (discardMatch[1] as string).length)
+          );
+        } else {
+          scanLineTokens(lineText, colIdx, (tokMatch) => {
+            if (tokMatch[2]) {
+              openLine = lineIdx;
+              openHashes = tokMatch[1] ?? '';
+              return 1;
+            }
+            const dimTok = isEmittable && (tokMatch[5] || tokMatch[6]);
+            if (dimTok) {
+              mutedRanges.push(
+                createLineRange(
+                  lineIdx,
+                  tokMatch[5] ? tokMatch.index : LINE_TOKEN_RX.lastIndex - dimTok.length,
+                  dimTok.length
+                )
+              );
+            }
+            return undefined;
+          });
         }
       }
     }
     prevVisEnd = numMax(prevVisEnd, visEnd);
   }
 
-  editor.setDecorations(stripDeco, stripRanges);
-  editor.setDecorations(mutedDeco, mutedRanges);
+  editor.setDecorations(editorDecos[0], stripRanges);
+  editor.setDecorations(editorDecos[1], mutedRanges);
 }
 
 /** Schedules a `35 ms` debounced decoration pass across all visible `.cx` editors. */
 function scheduleDecorations(): void {
   armTimer(0, 35, () => {
     const editors = vsWindow.visibleTextEditors;
-    for (const editor of editors[0] ? editors : [vsWindow.activeTextEditor]) {
-      if (editor) {
-        updateEditorDecorations(editor);
-      }
-    }
+    (editors[0] ? editors : [activeEd()]).map(updateEditorDecorations);
   });
+}
+
+/** Arms or disposes the layout-independent `'type'` surround hook for `*`, `_`, and `~` in `.cx` comments. */
+function syncCommentSurround(): void {
+  const editor = activeEd();
+  if (
+    !isCxEd(editor) ||
+    !editor.selections[0] ||
+    !editor.selections.every((sel) => {
+      const startPos = sel.start;
+      return (
+        !sel.isEmpty &&
+        startPos.line === sel.end.line &&
+        scanLineTokens(editor.document.lineAt(startPos.line).text, 0, (tokMatch) =>
+          /^\/[^*]/.test(tokMatch[0]) ? charCol(startPos) >= tokMatch.index + 2 : undefined
+        )
+      );
+    })
+  ) {
+    disposeList(commentTypeSubs);
+    return;
+  }
+  if (!commentTypeSubs[0]) {
+    commentTypeSubs.push(
+      regCmd('type', async (args?: { readonly text?: string }) => {
+        const ch = args?.text;
+        const curEd = activeEd();
+        if (!ch || !'*_~'.includes(ch) || !curEd) {
+          return execVsCmd('default:type', args);
+        }
+        const curSels = curEd.selections;
+        if (
+          await curEd.edit((builder) => {
+            for (const sel of curSels) {
+              const startPos = sel.start;
+              builder.replace(
+                sel,
+                ch +
+                  curEd.document
+                    .lineAt(startPos.line)
+                    .text.slice(charCol(startPos), charCol(sel.end)) +
+                  ch
+              );
+            }
+          })
+        ) {
+          curEd.selections = curSels.map((sel) => {
+            const lineIdx = sel.start.line;
+            let shift = 1;
+            for (const other of curSels) {
+              if (other.start.line === lineIdx && charCol(other.start) < charCol(sel.start)) {
+                shift += 2;
+              }
+            }
+            return new Selection(
+              lineIdx,
+              charCol(sel.anchor) + shift,
+              lineIdx,
+              charCol(sel.active) + shift
+            );
+          });
+        }
+        return undefined;
+      })
+    );
+  }
 }
 
 // ------------------------------------- PUBLIC API --------------------------------------
@@ -1862,155 +1879,137 @@ function scheduleDecorations(): void {
 export function activate(context: ExtensionContext): void {
   isDeactivated = false;
   extVersion =
-    readOptStr(
+    optStr(
       (
         context as {
           readonly extension?: { readonly packageJSON?: { readonly version?: unknown } };
         }
       ).extension?.packageJSON?.version
     ) ?? '1.0.0';
-  diagnosticCollection = vsLangs.createDiagnosticCollection(COREX_CONFIG_SECTION);
+  diagnosticCollection = vsLangs.createDiagnosticCollection(COREX_ID);
   inlayHintsEmitter = new EventEmitter<void>();
-  const watcher = vsWorkspace.createFileSystemWatcher('**/{*.cx,corex.toml,corex.lock}');
-  const toggleFormat = bindBoolToggle(FORMAT_ENABLE_KEY, 2);
-  const toggleHints = bindBoolToggle(INLAY_HINTS_KEY, 3);
+  const watcher = vsWorkspace.createFileSystemWatcher(`**/{*.cx,${COREX_TOML},${COREX_ID}.lock}`);
 
   context.subscriptions.push(
     ...[
-      [`${COREX_CONFIG_SECTION}.fixAll`, fixAllSafeIssues],
-      [CMD_FMT, toggleFormat],
-      [CMD_OUTPUT, showOutputChannel],
-      [CMD_RESTART, restartFromCommand],
-      [CMD_STOP, stopServerManually],
-      [
-        CMD_STATUS,
-        () => {
-          const cfg = readCfgTuple();
-          const [client, fmtMode, lspDetail, hintsStatus] = describeServices(lastStatusState?.[1]);
-          const isFault = isFaultIcon(lastStatusState?.[0]);
-          const activeFsPath = vsWindow.activeTextEditor?.document.uri.fsPath;
-          const tomlPath = findProjectToml([
-            activeFsPath ? pathDirname(activeFsPath) : '',
-            ...getFileWsFolders().map((folder) => folder.uri.fsPath),
-          ]);
-          const restartEntry = [
-            'refresh',
-            `${RESTART_LABEL} ${LANG_SERVER_TEXT}`,
-            restartFromCommand,
-            lspDetail,
-          ] as const;
-          const outputEntry = [
-            'output',
-            SHOW_OUTPUT_LABEL,
-            showOutputChannel,
-            cfg[6] === 'off' ? undefined : cfg[6],
-          ] as const;
-          return vsWindow
-            .showQuickPick(
-              (
-                [
-                  ...(isFault ? (['Troubleshooting', restartEntry, outputEntry] as const) : []),
-                  'Actions',
-                  [
-                    'wand',
-                    `Format ${DOC_WORD}`,
-                    () => execVsCmd(`editor.action.format${DOC_WORD}`),
-                    fmtMode || DISABLED_TEXT,
-                  ],
-                  ['sparkle', 'Fix All Safe Issues', fixAllSafeIssues],
-                  ['eye', `Toggle ${INLAY_HINTS_LABEL}`, toggleHints, hintsStatus],
-                  [
-                    cfg[2] ? ICON_OFF : ICON_CHECK,
-                    `${cfg[2] ? 'Disable' : 'Enable'} ${FMT_WORD}`,
-                    toggleFormat,
-                  ],
-                  LANG_SERVER_TEXT,
-                  !isFault && restartEntry,
-                  [
-                    `${client ? 'stop' : 'play'}-circle`,
-                    `${client ? 'Stop' : 'Start'} ${LANG_SERVER_TEXT}`,
-                    client ? stopServerManually : restartFromCommand,
-                  ],
-                  'Configuration',
-                  tomlPath &&
-                    ([
-                      'go-to-file',
-                      'Open Project Config',
-                      () => execVsCmd('vscode.open', VsUri.file(tomlPath)),
-                      vsWorkspace.asRelativePath(tomlPath, false),
-                    ] as const),
-                  ['gear', SETTINGS_LABEL, openCorexSettings],
-                  !isFault && outputEntry,
-                ] as const
-              ).flatMap((row): StatusMenuEntry[] =>
-                row
-                  ? [
-                      typeof row === 'string'
-                        ? { kind: -1 as QuickPickItemKind, label: row }
-                        : {
-                            cb: row[2],
-                            description: row[3],
-                            kind: 0 as QuickPickItemKind,
-                            label: `$(${row[0]}) ${row[1]}`,
-                          },
-                    ]
-                  : []
-              )
-            )
-            .then((pickedItem) => pickedItem?.cb?.());
-        },
-      ],
-      [CMD_HINTS, toggleHints],
-    ].map(([cmdId, handler]) => vsCmds.registerCommand(cmdId as string, handler as () => unknown)),
-    subscribeDidEvent(vsWindow, '~ActiveTextEditor', scheduleDecorations),
-    subscribeDidEvent(vsWindow, '~TextEditorVisibleRanges', scheduleDecorations),
-    subscribeDidEvent<TextDocument>(vsWorkspace, 'Open#', syncOpenedDoc),
+      showOutputChannel,
+      restartFromCommand,
+      stopServerManually,
+      () => {
+        const cfg = readCfgTuple();
+        const [client, isFmtOn, lspDetail] = describeServices(lastStatusState?.[1]);
+        const fmtKind = client ? 'LSP' : 'CLI';
+        const tomlPath = findProjectToml([
+          activeEd()?.document.uri.fsPath ?? '',
+          ...getFileWsFolders().map((folder) => folder.uri.fsPath),
+        ]);
+        const menuItems = (
+          [
+            'Actions',
+            [
+              'wand',
+              `${FMT_BASE} ${DOC_WORD}`,
+              () => execVsCmd(`${EDITOR_WORD}.action.format${DOC_WORD}`),
+              isFmtOn ? fmtKind : DISABLED_TEXT,
+            ],
+            ['sparkle', 'Fix All Safe Issues', fixAllSafeIssues],
+            ['eye', `Toggle ${INLAY_HINTS_LABEL}`, () => updateCorexBool(3), cfg[3] ? 'On' : 'Off'],
+            [
+              cfg[2] ? ICON_OFF : ICON_CHECK,
+              `${cfg[2] ? DISABLE_WORD : ENABLE_WORD} ${FMT_WORD}`,
+              () => updateCorexBool(2),
+            ],
+            LANG_SERVER_TEXT,
+            ['refresh', `${RESTART_LABEL} ${LANG_SERVER_TEXT}`, restartFromCommand, lspDetail],
+            [
+              `${client ? 'stop' : 'play'}-circle`,
+              `${client ? STOP_WORD : START_WORD} ${LANG_SERVER_TEXT}`,
+              client ? stopServerManually : restartFromCommand,
+            ],
+            CFG_WORD,
+            tomlPath &&
+              ([
+                'go-to-file',
+                'Open Project Config',
+                () => execVsCmd('vscode.open', VsUri.file(tomlPath)),
+                vsWorkspace.asRelativePath(tomlPath, false),
+              ] as const),
+            ['gear', SETTINGS_LABEL, openCorexSettings],
+            ['output', SHOW_OUTPUT_LABEL, showOutputChannel, cfg[6] === OFF_WORD ? '' : cfg[6]],
+          ] as const
+        ).flatMap((row): StatusMenuEntry[] =>
+          row
+            ? [
+                isStr(row)
+                  ? { kind: -1 as QuickPickItemKind, label: row }
+                  : { cb: row[2], description: row[3], label: `$(${row[0]}) ${row[1]}` },
+              ]
+            : []
+        );
+        return vsWindow.showQuickPick(menuItems).then((pickedItem) => pickedItem?.cb?.());
+      },
+      () => updateCorexBool(3),
+      () => updateCorexBool(2),
+      fixAllSafeIssues,
+    ].map((handler, idx) => regCmd(COREX_CMDS[idx] as string, handler)),
+    subscribeDidEvent(
+      '~Active$',
+      () => {
+        scheduleDecorations();
+        syncCommentSurround();
+      },
+      vsWindow
+    ),
+    subscribeDidEvent('~$Selection', syncCommentSurround, vsWindow),
+    subscribeDidEvent('~$VisibleRanges', scheduleDecorations, vsWindow),
+    subscribeDidEvent<TextDocument>('Open#', syncOpenedDoc),
     subscribeDidEvent<{
       readonly contentChanges: readonly { readonly range: Range; readonly text: string }[];
       readonly document: TextDocument;
-    }>(vsWorkspace, '~#', ({ contentChanges, document }) => {
-      if (contentChanges[0]) {
-        if (document.languageId === COREX_CONFIG_SECTION) {
+    }>('~#', (ev) => {
+      const doc = ev.document;
+      if (ev.contentChanges[0]) {
+        if (doc.languageId === COREX_ID) {
           scheduleDecorations();
         }
-        withRunningDoc(document, (client, uri) => {
+        withRunningDoc(doc, (client, uri) => {
           pullResultIds.delete(uri);
           if (!openDocVersions.has(uri)) {
-            syncOpenedDoc(document);
+            syncOpenedDoc(doc);
           } else if (
             notifyTextDocument(client, 'didChange', uri, {
-              contentChanges: contentChanges.map(({ range, text }) => ({
-                ...toRangeParam(range),
-                text,
+              contentChanges: ev.contentChanges.map((ch) => ({
+                ...toRangeParam(ch.range),
+                text: ch.text,
               })),
-              textDocument: { version: document.version },
+              textDocument: { version: doc.version },
             })
           ) {
-            openDocVersions.set(uri, document.version);
+            openDocVersions.set(uri, doc.version);
           } else {
-            closeTrackedDoc(document, client);
+            closeTrackedDoc(doc, client);
           }
         });
       }
     }),
-    subscribeDidEvent<TextDocument>(vsWorkspace, 'Save#', (document) =>
+    subscribeDidEvent<TextDocument>('Save#', (document) =>
       withRunningDoc(document, (client, uri) => {
-        notifyTextDocument(client, 'didSave', uri, { text: document.getText() });
+        notifyTextDocument(
+          client,
+          'didSave',
+          uri,
+          openDocVersions.has(uri) ? undefined : { text: document.getText() }
+        );
         refreshSiblingDocs(uri);
       })
     ),
-    subscribeDidEvent<TextDocument>(vsWorkspace, 'Close#', closeTrackedDoc),
-    subscribeDidEvent(vsWorkspace, 'GrantWorkspaceTrust', triggerFreshReconcile),
-    subscribeDidEvent(
-      vsWorkspace,
-      '~WorkspaceFolders',
-      () => isWsTrusted() && triggerFreshReconcile()
-    ),
+    subscribeDidEvent<TextDocument>('Close#', closeTrackedDoc),
+    subscribeDidEvent(`Grant${WS_WORD}Trust`, triggerFreshReconcile),
+    subscribeDidEvent(`~${WS_WORD}Folders`, () => isWsTrusted() && triggerFreshReconcile()),
     subscribeDidEvent<{ readonly affectsConfiguration: (section: string) => boolean }>(
-      vsWorkspace,
-      '~Configuration',
+      `~${CFG_WORD}`,
       (configEvent) => {
-        if (configEvent.affectsConfiguration(COREX_CONFIG_SECTION)) {
+        if (configEvent.affectsConfiguration(COREX_ID)) {
           const prev = readCfgTuple();
           invalidateConfigCache();
           const next = readCfgTuple();
@@ -2031,51 +2030,53 @@ export function activate(context: ExtensionContext): void {
         }
       }
     ),
-    ...(['Create', '~', 'Delete'] as const).map((evName, idx) =>
-      subscribeDidEvent<Uri>(watcher, evName, (uri) => {
-        const changeType = (idx + 1) as LspFileChangeType;
-        const canonicalUri = uri.toString();
-        if (
-          isDeactivated ||
-          !isCorexActive() ||
-          uri.scheme !== FILE_SCHEME ||
-          !isValidUri(canonicalUri) ||
-          IGNORED_PATH_RX.test(vsWorkspace.asRelativePath(uri, false))
-        ) {
-          return;
-        }
-        if (changeType === 3) {
-          pullResultIds.delete(canonicalUri);
-        }
-        const prevType = pendingWatchedEvents.get(canonicalUri);
-        if (prevType === 1 && changeType === 3) {
-          pendingWatchedEvents.delete(canonicalUri);
-          return;
-        }
-        putBounded(
-          pendingWatchedEvents,
-          canonicalUri,
-          prevType === 1 && changeType === 2 ? 1 : changeType
-        );
-        armTimer(2, 75, () => {
-          const client = getRunningClient();
-          if (client && pendingWatchedEvents.size) {
-            client.notify('workspace/didChangeWatchedFiles', {
-              changes: [...pendingWatchedEvents].map(([watchedUri, type]) => ({
-                type,
-                uri: watchedUri,
-              })),
-            });
-            refreshSiblingDocs();
+    ...splitCsv('Create,~,Delete').map((evName, idx) =>
+      subscribeDidEvent<Uri>(
+        evName,
+        (uri) => {
+          const changeType = (idx + 1) as LspFileChangeType;
+          const canonicalUri = validFileUri(uri);
+          if (
+            isDeactivated ||
+            !isCorexActive() ||
+            !canonicalUri ||
+            /(?:^|[\\/])(?:\.(?:corex|git)|build|node_modules|zig-out)(?:[\\/]|$)/.test(
+              vsWorkspace.asRelativePath(uri, false)
+            )
+          ) {
+            return;
           }
-          pendingWatchedEvents.clear();
-        });
-      })
+          if (changeType === 3) {
+            pullResultIds.delete(canonicalUri);
+          }
+          const prevType = pendingWatchedEvents.get(canonicalUri);
+          if (prevType === 1 && changeType === 3) {
+            pendingWatchedEvents.delete(canonicalUri);
+            return;
+          }
+          putBounded(pendingWatchedEvents, canonicalUri, prevType === 1 ? 1 : changeType);
+          armTimer(2, 75, () => {
+            const client = getRunningClient();
+            if (client && pendingWatchedEvents.size) {
+              client.notify(`${WS_LOWER}/didChangeWatchedFiles`, {
+                changes: [...pendingWatchedEvents].map(([watchedUri, type]) => ({
+                  type,
+                  uri: watchedUri,
+                })),
+              });
+              refreshSiblingDocs();
+            }
+            pendingWatchedEvents.clear();
+          });
+        },
+        watcher
+      )
     ),
     watcher
   );
 
   scheduleDecorations();
+  syncCommentSurround();
   triggerFreshReconcile();
 }
 
@@ -2083,21 +2084,14 @@ export function activate(context: ExtensionContext): void {
 export async function deactivate(): Promise<void> {
   isDeactivated = true;
   isManuallyStopped = false;
-  for (const timer of activeTimers) {
-    clearTimer(timer);
-  }
-  activeTimers.length = 0;
+  activeTimers.splice(0).map(clearTimer);
   await reconcileSession();
-  disposeList(lspProviderSubs);
-  disposeList(formatProviderSubs);
-  for (const item of [
-    ...(editorDecos ?? []),
-    statusBarItem,
-    inlayHintsEmitter,
-    diagnosticCollection,
-  ]) {
-    item?.dispose();
-  }
+  [
+    lspProviderSubs,
+    formatProviderSubs,
+    commentTypeSubs,
+    [...(editorDecos ?? []), statusBarItem, inlayHintsEmitter, diagnosticCollection],
+  ].map(disposeList);
   [lastStatusState, editorDecos, statusBarItem] = [] as undefined[];
   pendingWatchedEvents.clear();
   crashTimestamps.length = 0;

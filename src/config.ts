@@ -7,8 +7,10 @@
  * Caches the resolved snapshot until explicitly invalidated on `onDidChangeConfiguration`.
  */
 
-import { splitCsv } from '@/binary';
-import { isStr } from '@/client';
+import { COREX_ID, splitCsv } from '@/binary';
+// oxlint-disable-next-line no-duplicate-imports -- separate re-export keeps COREX_CONFIG_SECTION tree-shakable
+export { COREX_ID as COREX_CONFIG_SECTION } from '@/binary';
+import { isStr, OFF_WORD } from '@/client';
 import type {
   ExtensionConfig,
   InternalCoreMode,
@@ -32,31 +34,15 @@ export type ExtensionConfigTuple = readonly [
 
 // --------------------------------------- CONSTS ----------------------------------------
 
-/** Configuration namespace prefix in `package.json`. */
-export const COREX_CONFIG_SECTION = 'corex';
-
-/** Setting key for explicit `corex` binary path under `corex.*`. */
-export const EXEC_PATH_KEY = 'executablePath';
-
-/** Shared `'enable'` setting suffix. */
-const ENABLE_KEY = 'enable';
-
-/** Setting key for editor inlay hints under `corex.*`. */
-export const INLAY_HINTS_KEY = `inlayHints.${ENABLE_KEY}`;
-
-/** Setting key for formatter registration under `corex.*`. */
-export const FORMAT_ENABLE_KEY = `format.${ENABLE_KEY}`;
-
-/** Setting key for language server activation under `corex.*`. */
-export const LSP_ENABLE_KEY = `lsp.${ENABLE_KEY}`;
+/** Ordered `corex.*` setting keys corresponding to `ExtensionConfigTuple` indices `0..6`. */
+export const CFG_KEYS = splitCsv(
+  'enable,lsp.enable,format.enable,inlayHints.enable,executablePath,internalCore,trace.server'
+) as [string, string, string, string, string, string, string];
 
 // -------------------------------------- INTERNALS --------------------------------------
 
-/** Cached positional configuration tuple cleared on `invalidateConfigCache()`. */
-let cachedTuple: ExtensionConfigTuple | undefined = undefined;
-
-/** Cached configuration snapshot cleared on `invalidateConfigCache()`. */
-let cachedConfig: ExtensionConfig | undefined = undefined;
+/** Cached `[tuple, snapshot?]` pair cleared on `invalidateConfigCache()`. */
+let cachedState: [ExtensionConfigTuple, ExtensionConfig?] | undefined = undefined;
 
 /**
  * Builds an $O(1)$ `Set`-backed string literal type guard from a comma-separated list.
@@ -64,8 +50,8 @@ let cachedConfig: ExtensionConfig | undefined = undefined;
  * @param csv   Comma-separated valid enum values.
  */
 function buildEnumGuard<T extends string>(csv: string): (value: unknown) => value is T {
-  const validSet: ReadonlySet<string> = new Set(splitCsv(csv));
-  return (value): value is T => isStr(value) && validSet.has(value);
+  const validSet: ReadonlySet<unknown> = new Set(splitCsv(csv));
+  return (value): value is T => validSet.has(value);
 }
 
 /**
@@ -91,7 +77,24 @@ function tupleToConfig(tuple: ExtensionConfigTuple): ExtensionConfig {
 export const isInternalCoreMode = buildEnumGuard<InternalCoreMode>('always,auto,never');
 
 /** Type guard checking whether `value` is a valid `TraceServerMode` in $O(1)$ time. */
-export const isTraceServerMode = buildEnumGuard<TraceServerMode>('messages,off,verbose');
+export const isTraceServerMode = buildEnumGuard<TraceServerMode>(`messages,${OFF_WORD},verbose`);
+
+/**
+ * Normalizes a 7-element untrusted setting array into an `ExtensionConfigTuple`.
+ *
+ * @param vals   Raw `[enable, lsp, fmt, hints, execPath, internalCore, trace]` values.
+ */
+function parseCfgVals(vals: readonly unknown[]): ExtensionConfigTuple {
+  return [
+    vals[0] !== false,
+    vals[1] !== false,
+    vals[2] !== false,
+    vals[3] === true,
+    isStr(vals[4]) ? vals[4] : '',
+    isInternalCoreMode(vals[5]) ? vals[5] : 'auto',
+    isTraceServerMode(vals[6]) ? vals[6] : OFF_WORD,
+  ];
+}
 
 /**
  * Validates and normalizes raw untrusted setting values into a typed `ExtensionConfig`.
@@ -99,54 +102,45 @@ export const isTraceServerMode = buildEnumGuard<TraceServerMode>('messages,off,v
  * @param rawInput   Untrusted setting values keyed by logical field name.
  */
 export function parseExtensionConfig(rawInput: RawExtensionConfigInput): ExtensionConfig {
-  return tupleToConfig([
-    rawInput.enable !== false,
-    rawInput.lspEnable !== false,
-    rawInput.formatEnable !== false,
-    rawInput.inlayHintsEnable === true,
-    isStr(rawInput.executablePath) ? rawInput.executablePath : '',
-    isInternalCoreMode(rawInput.internalCore) ? rawInput.internalCore : 'auto',
-    isTraceServerMode(rawInput.traceServer) ? rawInput.traceServer : 'off',
-  ]);
+  return tupleToConfig(
+    parseCfgVals([
+      rawInput.enable,
+      rawInput.lspEnable,
+      rawInput.formatEnable,
+      rawInput.inlayHintsEnable,
+      rawInput.executablePath,
+      rawInput.internalCore,
+      rawInput.traceServer,
+    ])
+  );
 }
 
 /** Canonical default values matching `package.json` `contributes.configuration`. */
 export const DEFAULT_EXTENSION_CONFIG: ExtensionConfig = /* @__PURE__ */ parseExtensionConfig({});
 
-/** Clears the cached configuration snapshots so the next read re-queries VS Code. */
+/** Clears the cached configuration snapshot so the next read re-queries VS Code. */
 export function invalidateConfigCache(): void {
-  cachedTuple = undefined;
-  cachedConfig = undefined;
+  cachedState = undefined;
 }
 
 /** Returns the `corex` workspace configuration view from `vscode.workspace`. */
 export function getCorexWorkspaceConfig() {
-  return vsWorkspace.getConfiguration(COREX_CONFIG_SECTION);
+  return vsWorkspace.getConfiguration(COREX_ID);
 }
 
 /** Reads, validates, and caches all `corex.*` workspace settings as a compact tuple. */
 export function readCfgTuple(): ExtensionConfigTuple {
-  if (!cachedTuple) {
+  if (!cachedState) {
     const configView = getCorexWorkspaceConfig();
-    const [rawEn, rawLsp, rawFmt, rawHints, rawExec, rawMode, rawTrace] = splitCsv(
-      `${ENABLE_KEY},${LSP_ENABLE_KEY},${FORMAT_ENABLE_KEY},${INLAY_HINTS_KEY},${EXEC_PATH_KEY},internalCore,trace.server`
-    ).map((key) => configView.get(key));
-    cachedTuple = [
-      rawEn !== false,
-      rawLsp !== false,
-      rawFmt !== false,
-      rawHints === true,
-      isStr(rawExec) ? rawExec : '',
-      isInternalCoreMode(rawMode) ? rawMode : 'auto',
-      isTraceServerMode(rawTrace) ? rawTrace : 'off',
-    ];
+    cachedState = [parseCfgVals(CFG_KEYS.map((key) => configView.get(key)))];
   }
-  return cachedTuple;
+  return cachedState[0];
 }
 
 /** Reads, validates, and caches all `corex.*` workspace configuration settings. */
 export function readExtensionConfig(): ExtensionConfig {
-  return (cachedConfig ??= tupleToConfig(readCfgTuple()));
+  const tuple = readCfgTuple();
+  return ((cachedState as [ExtensionConfigTuple, ExtensionConfig?])[1] ??= tupleToConfig(tuple));
 }
 
 /**
@@ -160,7 +154,7 @@ export function hasServerRestartConfigChange(
   nextConfig: ExtensionConfig
 ): boolean {
   for (const key of splitCsv(
-    `${EXEC_PATH_KEY},internalCore,isEnabled,isLspEnabled`
+    `${CFG_KEYS[4]},internalCore,isEnabled,isLspEnabled`
   ) as readonly (keyof ExtensionConfig)[]) {
     if (prevConfig[key] !== nextConfig[key]) {
       return true;

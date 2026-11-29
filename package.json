@@ -49,11 +49,6 @@
           "dark": "./assets/icon.png",
           "light": "./assets/icon.png"
         }
-      },
-      {
-        "id": "corex-comment",
-        "aliases": [],
-        "configuration": "./language-comment-configuration.json"
       }
     ],
     "grammars": [
@@ -62,10 +57,6 @@
         "scopeName": "source.corex",
         "path": "./syntaxes/corex.tmLanguage.json",
         "embeddedLanguages": {
-          "comment.line.double-slash.corex": "corex-comment",
-          "comment.line.double-slash.rationale.corex": "corex-comment",
-          "comment.line.documentation.corex": "corex-comment",
-          "comment.line.documentation.module.corex": "corex-comment",
           "markup.raw.block.markdown.corex": "corex"
         }
       },
@@ -122,6 +113,10 @@
             "storage.type.annotation.corex",
             "entity.name.function.decorator.corex"
           ],
+          "method": [
+            "entity.name.function.member.corex",
+            "entity.name.function.corex"
+          ],
           "modifier": ["storage.modifier.corex"],
           "modifier.consumedMove": [
             "storage.modifier.ownership.corex",
@@ -138,6 +133,19 @@
           "namespace.defaultLibrary": [
             "support.module.corex",
             "entity.name.namespace.corex"
+          ],
+          "operator": ["keyword.operator.corex", "keyword.operator"],
+          "parameter.defaultLibrary": [
+            "variable.language.self.corex",
+            "variable.language"
+          ],
+          "property": [
+            "variable.other.property.corex",
+            "variable.other.property"
+          ],
+          "property.defaultLibrary": [
+            "variable.other.property.corex",
+            "variable.other.property"
           ],
           "type.defaultLibrary": [
             "storage.type.primitive.corex",

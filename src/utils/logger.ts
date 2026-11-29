@@ -13,6 +13,9 @@ import type { OutputChannel } from 'vscode';
 
 // --------------------------------------- CONSTS ----------------------------------------
 
+/** Shared display title (`'CoreX'`). */
+export const COREX_TITLE = 'CoreX';
+
 /** Shared mangleable alias for `vscode.window`. */
 export const vsWindow = window;
 
@@ -26,7 +29,7 @@ let outputChannel: OutputChannel | undefined = undefined;
 
 /** Returns the `CoreX` `'log'` output channel, creating it lazily on first access. */
 function ensureChannel(): OutputChannel {
-  return (outputChannel ??= vsWindow.createOutputChannel('CoreX', 'log'));
+  return (outputChannel ??= vsWindow.createOutputChannel(COREX_TITLE, 'log'));
 }
 
 /**
@@ -39,9 +42,10 @@ function ensureChannel(): OutputChannel {
  */
 function appendLogLine(glyph: string, message: string, detail?: unknown, maxLength = 4096): void {
   const errText = detail instanceof Error ? (detail.stack ?? detail.message) : `${detail ?? ''}`;
-  const clipped = errText.length > maxLength ? `${errText.slice(0, maxLength)}…` : errText;
   ensureChannel().appendLine(
-    `[${new Date().toISOString()}] ${glyph} ${message}${clipped && `\n${clipped}`}`
+    `[${new Date().toISOString()}] ${glyph} ${message}${
+      errText && `\n${errText.length > maxLength ? `${errText.slice(0, maxLength)}…` : errText}`
+    }`
   );
 }
 
@@ -76,7 +80,7 @@ export const [logInfo, logWarn, logError] = ([...'•⚠✗'] as [string, string
  * @param payload     Optional serialized JSON body when `corex.trace.server` is `'verbose'`.
  */
 export function logTrace(direction: 'send' | 'receive', summary: string, payload?: string): void {
-  appendLogLine(`▸ ${direction === 'send' ? '->' : '<-'}`, summary, payload, 16_384);
+  appendLogLine(`▸ ${direction[0] === 's' ? '->' : '<-'}`, summary, payload, 16_384);
 }
 
 /** Disposes the `CoreX` output channel if it was initialized. */

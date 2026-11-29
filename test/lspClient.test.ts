@@ -56,6 +56,7 @@ import {
   Position,
   Range,
   resetVscodeMock,
+  Selection,
   setActiveColorThemeKind,
   setMockEditorVisibleRanges,
   setNextDialogChoice,
@@ -1000,7 +1001,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     expect(mockState.statusBarItems[0]?.command).toBe('corex.showStatusMenu');
     const untrustedTip = readTooltipValue(mockState.statusBarItems[0]?.tooltip);
     expect(untrustedTip).toContain(
-      '**CoreX** · Untrusted. <sub><span style="color:var(--vscode-descriptionForeground);">(ext v1.0.0)</span></sub>'
+      '**CoreX** · Untrusted. <sub><span style="color:var(--vscode-list-deemphasizedForeground);">(ext v1.0.0)</span></sub>'
     );
     expect(untrustedTip).toContain(
       '<span style="color:var(--vscode-editorWarning-foreground);">$(warning) **Language Server:** Untrusted</span>'
@@ -1125,6 +1126,10 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
 
     await commands.executeCommand('corex.showOutputChannel');
     expect(mockState.outputChannels[0]?.isShown).toBe(true);
+    const statusTooltip = mockState.statusBarItems[0]?.tooltip as MockMarkdownString | undefined;
+    expect(statusTooltip?.supportThemeIcons).toBe(true);
+    expect(statusTooltip?.supportHtml).toBe(true);
+    expect(statusTooltip?.isTrusted).toBe(true);
 
     // Exercise status-bar QuickPick menu: Open Project Config -> Disable Formatter -> Stop -> Start -> Enable:
     setNextDialogChoice('Open Project Config');
@@ -1332,8 +1337,8 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
 
     const [stripDeco, mutedDeco] = getMockState().decorationTypes;
     expect(stripDeco?.options.borderWidth).toBe('0 0 0 1px');
-    expect(stripDeco?.options.borderStyle).toBe('dotted');
-    expect(stripDeco?.options.borderColor).toEqual({ id: 'editorIndentGuide.background1' });
+    expect(stripDeco?.options.borderStyle).toBe('solid');
+    expect(stripDeco?.options.borderColor).toEqual({ id: 'editorIndentGuide.activeBackground1' });
     expect(mutedDeco?.options.opacity).toBe('0.58');
 
     if (stripDeco === undefined || mutedDeco === undefined) {
@@ -1341,7 +1346,6 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     }
 
     expect(cxEditor.getDecorations(stripDeco)).toEqual([
-      new Range(2, 4, 2, 4),
       new Range(4, 4, 4, 4),
       new Range(7, 6, 7, 6),
     ]);
@@ -1398,25 +1402,26 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     expect(mutedDeco.isDisposed).toBe(true);
   });
 
-  it('dims pure _ = ident; discards and _unused code tokens at 0.58 opacity while skipping calls, strings, and comments', async () => {
+  it('dims pure _ = ident; discards, _unused bindings, and SE-13 numeric type suffixes at 0.58 opacity', async () => {
     setWorkspaceTrusted(false);
     setWorkspaceFolders([EXT_ROOT]);
 
     const dimSource = [
-      '/# Module header with _not_in_mod_doc', // 0
-      '/| Item doc with _not_in_item_doc', // 1
+      '/# Module header with _not_in_mod_doc and 0_u8', // 0
+      '/| Item doc with _not_in_item_doc and 1_u32', // 1
       'pub fn check(_unused_arg: i32, active: i32) -> i32 {', // 2: `_unused_arg` at [13, 24)
       '    let _scratch = active + 1;', // 3: `_scratch` at [8, 16)
       '    _ = active;', // 4: `_ = active;` at [4, 15)
-      '    _ = _scratch; // trailing _not_in_line_comment', // 5: `_ = _scratch;` at [4, 17)
+      '    _ = _scratch; // trailing _not_in_line_comment 0_u8', // 5: `_ = _scratch;` at [4, 17)
       '    _ = run_side_effect(active);', // 6: side-effecting call -> NOT dimmed
       '    _ = ptr.*;', // 7: dereference -> NOT dimmed
-      '    let plain_lit = "_not_in_plain";', // 8: inside plain string -> NOT dimmed
-      '    let raw_lit = r#"raw "_not_in_raw" end"#;', // 9: inside raw string -> NOT dimmed
+      '    let plain_lit = "_not_in_plain 0_u8";', // 8: inside plain string -> NOT dimmed
+      '    let raw_lit = r#"raw "_not_in_raw 0_u8" end"#;', // 9: inside raw string -> NOT dimmed
       '    let fmt_lit = f"head {"_not_in_nested"} _not_in_fmt";', // 10: inside f-string -> NOT dimmed
-      '    /* retired _not_in_block */ let _after_block = 0;', // 11: `_after_block` at [36, 48)
-      '    return active;', // 12
-      '}', // 13
+      '    /* retired _not_in_block 0_u8 */ let _after_block = 0_u8;', // 11: `_after_block` [41, 53), `_u8` [57, 60)
+      '    let units = (20_000_usize, 1.5_f64, 0xFF_u32, 100_000, 0x10_f32, 0u8, 0..10_u64, foo_u8);', // 12
+      '    return active;', // 13
+      '}', // 14
     ].join('\n');
 
     const cxDoc = openMockDocument({
@@ -1443,7 +1448,13 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       new Range(3, 8, 3, 16),
       new Range(4, 4, 4, 15),
       new Range(5, 4, 5, 17),
-      new Range(11, 36, 11, 48),
+      new Range(11, 41, 11, 53),
+      new Range(11, 57, 11, 60),
+      new Range(12, 23, 12, 29),
+      new Range(12, 34, 12, 38),
+      new Range(12, 44, 12, 48),
+      new Range(12, 70, 12, 72),
+      new Range(12, 79, 12, 83),
     ]);
 
     changeMockDocument(cxDoc, 'pub fn minimal(_only_one: u32) {\n    _ = _only_one;\n}\n');
@@ -1645,31 +1656,118 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     // Operator token `+%` returns `null` hover:
     expect(await hoverProvider.provideHover(mainDoc, opPos, token)).toBeNull();
 
-    // Dark theme (`kind = 2`) wraps contract footer in `var(--vscode-descriptionForeground)` without `(verified)`:
+    // Dark theme (`kind = 2`) wraps contract footer in `var(--vscode-list-deemphasizedForeground)` without ✓ clutter:
     setActiveColorThemeKind(2);
     const darkHover = await hoverProvider.provideHover(mainDoc, fnPos, token);
     const darkMd = darkHover?.contents as MockMarkdownString | undefined;
     expect(darkMd?.supportHtml).toBe(true);
-    expect(darkMd?.isTrusted).toBeUndefined();
+    expect(darkMd?.isTrusted).toEqual({ enabledCommands: [] });
     expect(darkMd?.value).not.toContain('(verified)');
+    expect(darkMd?.value).not.toContain('✓');
     expect(darkMd?.value).toContain(
-      '<sub><span style="color:var(--vscode-descriptionForeground);">✓ `@no_alloc`'
+      '<sub><span style="color:var(--vscode-list-deemphasizedForeground);">**stack:** 16 B own · 16 B max</span></sub>'
     );
-    expect(darkMd?.value).toContain('<br>**stack:**');
+    expect(darkMd?.value).not.toContain('<br>**stack:**');
 
-    // Light theme (`kind = 1`) uses the same native `var(--vscode-descriptionForeground)` token:
+    // Light theme (`kind = 1`) uses the same native `var(--vscode-list-deemphasizedForeground)` token:
     setActiveColorThemeKind(1);
     const lightHover = await hoverProvider.provideHover(mainDoc, fnPos, token);
     expect((lightHover?.contents as MockMarkdownString | undefined)?.value).toContain(
-      '<sub><span style="color:var(--vscode-descriptionForeground);">✓ `@no_alloc`'
+      '<sub><span style="color:var(--vscode-list-deemphasizedForeground);">**stack:** 16 B own · 16 B max</span></sub>'
     );
 
     // High Contrast (`kind = 3`) uses `<sub>…</sub>` with zero color override:
     setActiveColorThemeKind(3);
     const hcHover = await hoverProvider.provideHover(mainDoc, fnPos, token);
     const hcVal = (hcHover?.contents as MockMarkdownString | undefined)?.value ?? '';
-    expect(hcVal).toContain('<sub>✓ `@no_alloc`');
+    expect(hcVal).toContain('<sub>**stack:** 16 B own · 16 B max</sub>');
     expect(hcVal).not.toContain('<span style=');
+  }, 20_000);
+
+  it('renders Unicode/hex escape hover previews and colors ⚠/✗ tooltip segments with theme tokens', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const escPath = path.join(workspaceDir, 'src', 'main.cx');
+    const escSrc = [
+      '@deprecated(since: "0.2.0", reason: "use modern")',
+      'pub fn old_panic_fn(left_val: i32, right_val: i32) -> i32 {',
+      String.raw`    let s = "lambda \u{03BB} space \u{2004}";`,
+      '    _ = s;',
+      '    left_val / right_val',
+      '}',
+      '',
+    ].join('\n');
+    await writeFile(escPath, escSrc, 'utf8');
+    const escDoc = openMockDocument({ fsPath: escPath, text: escSrc });
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([workspaceDir]);
+    setWorkspaceConfig({ executablePath: getLiveBinaryPath(), 'lsp.enable': true });
+
+    activate(createMockExtensionContext());
+    await waitUntil(
+      () => getMockState().statusBarItems[0]?.text === '$(check-all) CoreX',
+      'LSP ready for escape & warning/error hover test'
+    );
+
+    const hoverProvider = getMockState().providers.hover[0] as HoverProviderHandle;
+    const { token } = createMockCancelToken();
+    async function readHoverMd(
+      srcText: string,
+      anchorLine: string,
+      needle: string
+    ): Promise<string> {
+      const hoverRes = await hoverProvider.provideHover(
+        escDoc,
+        findAnchoredPosition(srcText, anchorLine, needle),
+        token
+      );
+      return (hoverRes?.contents as MockMarkdownString | undefined)?.value ?? '';
+    }
+
+    setActiveColorThemeKind(2);
+    const depMd = await readHoverMd(escSrc, 'pub fn old_panic_fn', 'old_panic_fn');
+    expect(depMd).toContain(
+      '<span style="color:var(--vscode-editorWarning-foreground);">⚠ **Deprecated**'
+    );
+    expect(depMd).toContain(
+      '<span style="color:var(--vscode-editorWarning-foreground);">⚠ may panic</span>'
+    );
+    expect(depMd).toContain('var(--vscode-list-deemphasizedForeground)');
+
+    const lambdaMd = await readHoverMd(escSrc, String.raw`lambda \u{03BB}`, String.raw`\u{03BB}`);
+    expect(lambdaMd).toContain('**sans:** λ <i>λ</i> <b>λ</b>');
+    expect(lambdaMd).toContain('GREEK SMALL LETTER LAMDA');
+    expect(lambdaMd).toContain('var(--vscode-list-deemphasizedForeground)');
+
+    const spaceMd = await readHoverMd(escSrc, String.raw`space \u{2004}`, String.raw`\u{2004}`);
+    expect(spaceMd).toContain('**sans:** |\u{2004}| • **mono:** <code>|\u{2004}|</code>');
+    expect(spaceMd).toContain('THREE-PER-EM SPACE');
+
+    // High Contrast (`kind = 3`) omits `<span style=...>` on `⚠` and `✗` hover segments too:
+    setActiveColorThemeKind(3);
+    const hcWarnMd = await readHoverMd(escSrc, 'pub fn old_panic_fn', 'old_panic_fn');
+    expect(hcWarnMd).toContain('⚠ may panic');
+    expect(hcWarnMd).not.toContain('<span style=');
+
+    // Retired `@align` and malformed `\u{D800}` render `✗` in `var(--vscode-editorError-foreground)`:
+    setActiveColorThemeKind(2);
+    const errSrc = [
+      '@align(16)',
+      'pub struct OldAligned {',
+      '    pub field: u32,',
+      '}',
+      'pub fn broken_escape() -> str {',
+      String.raw`    "bad \u{D800}"`,
+      '}',
+      '',
+    ].join('\n');
+    changeMockDocument(escDoc, errSrc);
+    expect(await readHoverMd(errSrc, '@align(16)', 'align')).toContain(
+      '<span style="color:var(--vscode-editorError-foreground);">✗'
+    );
+    expect(await readHoverMd(errSrc, String.raw`bad \u{D800}`, String.raw`\u{D800}`)).toContain(
+      '<span style="color:var(--vscode-editorError-foreground);">✗ UTF-16 surrogate half'
+    );
   }, 20_000);
 });
 
@@ -2230,4 +2328,64 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       'warm corex.toml reload disabling both W0203 and non-upper-hex-literal'
     );
   }, 25_000);
+
+  it('surrounds selections inside //, /|, and /# comments with *, _, and ~ while leaving code untouched', async () => {
+    setWorkspaceTrusted(false);
+    activate(createMockExtensionContext());
+
+    const docText = [
+      '/| Highlights bold and italic in docstrings.',
+      '/# Module header note.',
+      '// Inline code comment.',
+      'pub fn demo() { let ident = "https://a.b/c"; }',
+    ].join('\n');
+    const doc = openMockDocument({
+      fsPath: path.join(EXT_ROOT, 'comment_surround.cx'),
+      text: docText,
+    });
+    const editor = openMockTextEditor(doc);
+
+    // Empty cursor has zero 'type' command registered:
+    expect(getMockState().commands.has('type')).toBe(false);
+
+    // Select `bold` inside `/|` docstring (line 0, cols 14..18) and press `*` twice -> `**bold**`:
+    editor.selections = [new Selection(0, 14, 0, 18)];
+    expect(getMockState().commands.has('type')).toBe(true);
+    await commands.executeCommand('type', { text: '*' });
+    expect(doc.lineAt(0).text).toBe('/| Highlights *bold* and italic in docstrings.');
+    expect(editor.selection.start).toEqual({ character: 15, line: 0 });
+    expect(editor.selection.end).toEqual({ character: 19, line: 0 });
+
+    await commands.executeCommand('type', { text: '*' });
+    expect(doc.lineAt(0).text).toBe('/| Highlights **bold** and italic in docstrings.');
+    expect(editor.selection.start).toEqual({ character: 16, line: 0 });
+    expect(editor.selection.end).toEqual({ character: 20, line: 0 });
+
+    // Select `italic` in reverse (`anchor > active`) on line 0 (cols 33..27) and press `_` -> `_italic_`:
+    editor.selections = [new Selection(0, 33, 0, 27)];
+    await commands.executeCommand('type', { text: '_' });
+    expect(doc.lineAt(0).text).toBe('/| Highlights **bold** and _italic_ in docstrings.');
+    expect(editor.selection.isReversed).toBe(true);
+
+    // Select `code` inside `//` comment on line 2 (cols 10..14) and `header` inside `/#` on line 1 (cols 10..16):
+    editor.selections = [new Selection(1, 10, 1, 16), new Selection(2, 10, 2, 14)];
+    await commands.executeCommand('type', { text: '~' });
+    expect(doc.lineAt(1).text).toBe('/# Module ~header~ note.');
+    expect(doc.lineAt(2).text).toBe('// Inline ~code~ comment.');
+
+    // Typing a normal character (`x`) delegates to `default:type`:
+    await commands.executeCommand('type', { text: 'x' });
+    expect(
+      getMockState().executedCommands.some(
+        (entry) =>
+          entry.command === 'default:type' && (entry.args[0] as { text?: string })?.text === 'x'
+      )
+    ).toBe(true);
+
+    // Selecting `ident` or `"https://…"` in code immediately disposes the `'type'` hook:
+    editor.selections = [new Selection(3, 20, 3, 25)];
+    expect(getMockState().commands.has('type')).toBe(false);
+    editor.selections = [new Selection(3, 37, 3, 40)];
+    expect(getMockState().commands.has('type')).toBe(false);
+  });
 });

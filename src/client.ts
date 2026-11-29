@@ -52,8 +52,11 @@ type PendingEntry = readonly [
 /** Shared alias binding `Array.isArray` to a mangleable identifier. */
 export const { isArray } = Array;
 
-/** Local aliases binding `child_process` entry points without CJS indirect-call wrappers. */
-const [execFileProc, spawnProc] = [cpExecFile, cpSpawn];
+/** Shared `'off'` trace-mode literal. */
+export const OFF_WORD = 'off';
+
+/** Shared `'Stopped'` lifecycle label. */
+export const STOPPED_WORD = 'Stopped';
 
 /** Shared alias binding `clearTimeout` to a mangleable identifier. */
 export const clearTimer = clearTimeout;
@@ -72,13 +75,6 @@ const UTF8_BUF_ENC = 'utf8';
 
 /** Shared LSP `textDocument/` method prefix. */
 export const TEXT_DOC_PREFIX = 'textDocument/';
-
-/** Default negotiated UTF-16 position encoding literal. */
-const UTF16_ENCODING = 'utf-16';
-
-/** Negotiated UTF-8 position encoding literal per LSP 3.17. */
-// oxlint-disable-next-line unicorn/text-encoding-identifier-case -- LSP 3.17 PositionEncodingKind wire literal
-const UTF8_LSP_ENC = 'utf-8';
 
 /** Ordered client lifecycle state names indexed by numeric phase (`0..3`). */
 const CLIENT_STATES = splitCsv('starting,running,stopping,stopped') as readonly LspClientState[];
@@ -133,21 +129,8 @@ export const LSP_REQUEST_CANCELED = -32_800;
 
 // ----------------------------------- REGEX PATTERNS ------------------------------------
 
-/** Matches non-empty unsigned ASCII decimal integers without backtracking. */
-const ASCII_DIGITS_RX = /^\d+$/;
-
 /** Matches `LF` or `CRLF` line terminators without backtracking. */
 const LINE_SPLIT_RX = /\r?\n/;
-
-/** Matches the blank-line separator ending an HTTP-style LSP frame header without backtracking. */
-const HEADER_SEP_RX = /\r?\n\r?\n/;
-
-/** Matches a partial frame-header separator suffix at chunk end without backtracking. */
-const PARTIAL_SEP_RX = /\r?\n\r?$|\r$/;
-
-/** Matches a trimmed `Name: Value` HTTP header line without backtracking. */
-// oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 25 KB bundle budget
-const HEADER_FIELD_RX = /^([^:\s]+)\s*:\s*(.*)$/;
 
 // -------------------------------------- INTERNALS --------------------------------------
 
@@ -228,7 +211,7 @@ function parseRpcError(rpcErr: unknown, onError?: (summary: string) => void): Js
  */
 function isValidUri(uri: unknown): uri is string {
   const byteLen = isStr(uri) ? utf8ByteLen(uri) : 0;
-  return byteLen > 0 && byteLen <= MAX_LSP_URI_BYTES;
+  return byteLen > 0 && byteLen <= 4096;
 }
 
 // ----------------------- Buffer Framing -----------------------
@@ -236,16 +219,11 @@ function isValidUri(uri: unknown): uri is string {
 /**
  * Appends a `DecodedFrameError` record to `events`.
  *
- * @param events    Frame event accumulator.
- * @param reason    Framing violation category.
- * @param isFatal   Whether stream synchronization was lost.
+ * @param events   Frame event accumulator.
+ * @param reason   Framing violation category.
  */
-function pushFrameError(
-  events: DecodedFrameEvent[],
-  reason: DecodedFrameError['reason'],
-  isFatal: boolean
-): void {
-  events.push({ isFatalStreamDesync: isFatal, kind: 'error', message: reason, reason });
+function pushFrameError(events: DecodedFrameEvent[], reason: DecodedFrameError['reason']): void {
+  events.push({ isFatalStreamDesync: reason[0] !== 'i', kind: 'error', message: reason, reason });
 }
 
 /**
@@ -268,7 +246,10 @@ function setDecoder(
   return assignProps(state, {
     parsedContentLength,
     readOffset: isIdle ? 0 : readOff,
-    rxBuffer: isIdle && rxBuf.length > 1_048_576 ? allocUnsafeBuf(INITIAL_RX_BUFFER_BYTES) : rxBuf,
+    rxBuffer:
+      isIdle && rxBuf.length > INITIAL_RX_BUFFER_BYTES * 16
+        ? allocUnsafeBuf(INITIAL_RX_BUFFER_BYTES)
+        : rxBuf,
     writeOffset: isIdle ? 0 : writeOff,
   });
 }
@@ -283,17 +264,18 @@ function parseContentLength(headerText: string): number {
   for (const rawLine of headerText.split(LINE_SPLIT_RX)) {
     const line = rawLine.trim();
     if (line) {
-      const match = HEADER_FIELD_RX.exec(line);
+      // oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 25 KB bundle budget
+      const match = /^([^:\s]+)\s*:\s*(.*)$/.exec(line);
       if (!match) {
         return -1;
       }
       if ((match[1] as string).toLowerCase() === 'content-length') {
-        const valText = match[2] as string;
-        const parsed = ASCII_DIGITS_RX.test(valText) ? Number(valText) : -1;
-        if (parsed < 0 || (found >= 0 && found !== parsed)) {
+        const lenStr = match[2] as string;
+        const val = Number(lenStr);
+        if (!/^\d+$/.test(lenStr) || (found >= 0 && found !== val)) {
           return -1;
         }
-        found = parsed;
+        found = val;
       }
     }
   }
@@ -356,7 +338,7 @@ export function hasArrayProp(
  * @param error   Untrusted caught exception.
  */
 export function isJsonRpcRequestError(error: unknown): error is JsonRpcRequestError {
-  return error instanceof Error && (error as Partial<JsonRpcRequestError>).isJsonRpcError === true;
+  return error instanceof Error && Boolean((error as Partial<JsonRpcRequestError>).isJsonRpcError);
 }
 
 /**
@@ -384,20 +366,19 @@ export function feedFrameChunk(state: FrameDecoderState, chunk: Buffer): Decoded
     writeOffset: writeOff,
   } = state;
 
-  let needed = writeOff + chunk.length;
-  if (needed > rxBuf.length && readOff > 0) {
-    rxBuf.copyWithin(0, readOff, writeOff);
-    writeOff -= readOff;
-    needed -= readOff;
+  const unread = writeOff - readOff;
+  if (writeOff + chunk.length > rxBuf.length) {
+    const nextBuf =
+      unread + chunk.length > rxBuf.length
+        ? allocUnsafeBuf(numMax(rxBuf.length * 2, unread + chunk.length))
+        : rxBuf;
+    rxBuf.copy(nextBuf, 0, readOff, writeOff);
+    rxBuf = nextBuf;
     readOff = 0;
-  }
-  if (needed > rxBuf.length) {
-    const grown = allocUnsafeBuf(numMax(rxBuf.length * 2, needed));
-    rxBuf.copy(grown, 0, 0, writeOff);
-    rxBuf = grown;
+    writeOff = unread;
   }
   chunk.copy(rxBuf, writeOff);
-  writeOff = needed;
+  writeOff += chunk.length;
 
   const events: DecodedFrameEvent[] = [];
   while (readOff < writeOff) {
@@ -407,14 +388,14 @@ export function feedFrameChunk(state: FrameDecoderState, chunk: Buffer): Decoded
         readOff,
         numMin(writeOff, readOff + MAX_LSP_HEADER_BYTES + 4)
       );
-      const match = HEADER_SEP_RX.exec(headerWindow);
+      const match = /\r?\n\r?\n/.exec(headerWindow);
       if (!match || match.index > MAX_LSP_HEADER_BYTES) {
         if (
           match ||
           (writeOff - readOff > MAX_LSP_HEADER_BYTES &&
-            (PARTIAL_SEP_RX.exec(headerWindow)?.index ?? 9999) > MAX_LSP_HEADER_BYTES)
+            (/\r?\n\r?$|\r$/.exec(headerWindow)?.index ?? 9999) > MAX_LSP_HEADER_BYTES)
         ) {
-          pushFrameError(events, 'header-too-large', true);
+          pushFrameError(events, 'header-too-large');
           readOff = writeOff;
         }
         break;
@@ -422,9 +403,8 @@ export function feedFrameChunk(state: FrameDecoderState, chunk: Buffer): Decoded
       readOff += match.index + match[0].length;
       const parsed = parseContentLength(headerWindow.slice(0, match.index));
       if (parsed < 0) {
-        const isTooLarge = parsed === -2;
-        pushFrameError(events, isTooLarge ? 'payload-too-large' : 'invalid-header', isTooLarge);
-        if (isTooLarge) {
+        pushFrameError(events, parsed < -1 ? 'payload-too-large' : 'invalid-header');
+        if (parsed < -1) {
           readOff = writeOff;
           break;
         }
@@ -456,14 +436,9 @@ export function encodeJsonRpcFrame(message: object): Buffer {
   return packJsonRpc(message)[0];
 }
 
-/**
- * Spawns `corex lsp --stdio`, negotiates `initialize` capabilities, and returns a live `LspClientSession`.
- *
- * @param options   Binary path, workspace roots, `--internal-core` flag, and event hooks.
- */
 export async function startLspClient(options: LspClientOptions): Promise<LspClientSession> {
-  const { onProtocolError, workspaceFolders } = options;
-  const child = spawnProc(
+  const { onProtocolError } = options;
+  const child = cpSpawn(
     options.binaryPath,
     ['lsp', '--stdio', ...(options.isInternalCore ? [INTERNAL_CORE_FLAG] : [])],
     { cwd: options.cwd, env: options.env, windowsHide: true }
@@ -473,10 +448,10 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
   const pending = new Map<JsonRpcId, PendingEntry>();
   let phase: 0 | 1 | 2 | 3 = 0;
   let isExited = false;
-  let nextReqId = 1;
+  let nextReqId = 0;
   let stderrRem = '';
   let stopPromise: Promise<void> | undefined = undefined;
-  let traceMode: TraceServerMode = options.traceMode ?? 'off';
+  let traceMode: TraceServerMode = options.traceMode ?? OFF_WORD;
 
   /** Removes and cleans up timer/cancellation state for `reqId`, optionally rejecting with `err`. */
   function takePending(reqId: JsonRpcId, err?: Error): PendingEntry | undefined {
@@ -510,7 +485,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
    * @param graceMs   Optional graceful wait duration (ms) before falling back to `SIGKILL`.
    */
   function waitForClose(graceMs?: number): Promise<boolean> | boolean {
-    if (!graceMs) {
+    if (!graceMs && !isExited) {
       killChild();
     }
     return (
@@ -527,11 +502,11 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
 
   /** Emits a JSON-RPC trace event when `traceMode !== 'off'`. */
   function trace(isRecv: 0 | 1, summary: string, jsonText: string): void {
-    if (traceMode !== 'off') {
+    if (traceMode !== OFF_WORD) {
       options.onTrace?.(
         isRecv ? 'receive' : 'send',
         summary,
-        traceMode === 'verbose' ? jsonText : undefined
+        traceMode[0] === 'v' ? jsonText : undefined
       );
     }
   }
@@ -542,8 +517,8 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
       return false;
     }
     const [frame, jsonText] = packJsonRpc({ jsonrpc: '2.0', ...message });
-    if (stdin.writableLength + frame.length > 33_554_432) {
-      onProtocolError?.('Queue full');
+    if (stdin.writableLength + frame.length > MAX_LSP_CONTENT_LENGTH * 2) {
+      onProtocolError?.('Full');
       killChild();
       return false;
     }
@@ -573,17 +548,17 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
     token?: RequestCancelToken,
     internalTimeout?: number
   ): Promise<unknown> {
-    if ((phase !== 1 && internalTimeout === undefined) || isCanceled(token)) {
-      throw createRpcError('Canceled');
+    if ((phase !== 1 && !internalTimeout) || isCanceled(token)) {
+      throw createRpcError('');
     }
-    if (pending.size >= MAX_PENDING_REQUESTS) {
+    if (pending.size >= 512) {
       throw createRpcError('Busy', -32_803);
     }
 
-    const reqId = nextReqId;
     nextReqId += 1;
-    if (!sendFrame({ id: reqId, method, params }, `${method} (${reqId})`)) {
-      throw createRpcError('Closed');
+    const reqId = nextReqId;
+    if (!sendFrame({ id: reqId, method, params }, `${method}#${reqId}`)) {
+      throw createRpcError('');
     }
 
     return new Promise<unknown>((resolve, reject) => {
@@ -609,9 +584,9 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
   }
 
   /** Splits incoming UTF-8 `stderr` chunks into bounded diagnostic lines. */
-  function flushStderr(incomingText: string, isClosing?: boolean): void {
+  function flushStderr(incomingText: string): void {
     const parts = (stderrRem + incomingText).split(LINE_SPLIT_RX);
-    stderrRem = isClosing ? '' : (parts.pop() ?? '').slice(0, MAX_LSP_HEADER_BYTES);
+    stderrRem = (parts.pop() as string).slice(0, MAX_LSP_HEADER_BYTES);
     for (const rawLine of parts) {
       if (rawLine) {
         options.onStderr?.(rawLine.slice(0, MAX_LSP_HEADER_BYTES));
@@ -626,6 +601,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
     message = `Exited (${exitCode})`
   ): void {
     if (!isExited) {
+      flushStderr('\n');
       const prevPhase = phase;
       isExited = true;
       phase = 3;
@@ -650,7 +626,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
       onProtocolError?.('RPC');
       return;
     }
-    const { error: rpcErr, id: msgId, method, params, result } = msg;
+    const { id: msgId, method, params } = msg;
     if (isStr(method)) {
       trace(1, method, rawPayload);
       if (
@@ -664,17 +640,17 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
           onProtocolError?.(method, error);
         }
       } else if (isRpcId(msgId)) {
-        sendFrame({ error: { code: -32_601, message: 'No method' }, id: msgId });
+        sendFrame({ error: { code: -32_601, message: '?' }, id: msgId });
       }
       return;
     }
     const entry = isRpcId(msgId) && takePending(msgId);
     if (entry) {
       trace(1, `#${msgId}`, rawPayload);
-      if (rpcErr !== undefined) {
-        entry[1](parseRpcError(rpcErr, onProtocolError));
+      if (msg.error !== undefined) {
+        entry[1](parseRpcError(msg.error, onProtocolError));
       } else {
-        entry[0](result);
+        entry[0](msg.result);
       }
     }
   }
@@ -696,10 +672,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
   });
   child
     .on('error', (spawnErr: Error) => finishExit(null, null, spawnErr.message))
-    .on('close', (exitCode, signal) => {
-      flushStderr('', true);
-      finishExit(exitCode, signal);
-    });
+    .on('close', finishExit);
 
   /** Updates `traceMode` and notifies `$/setTrace`. */
   function applyTraceMode(value: TraceServerMode): void {
@@ -707,18 +680,16 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
     sendNotify('$/setTrace', { value });
   }
 
-  const folders = workspaceFolders?.[0] ? workspaceFolders : null;
+  const firstFolder = options.workspaceFolders?.[0];
 
   try {
     const rawInit = await sendReq(
       'initialize',
       {
-        capabilities: {
-          general: { positionEncodings: [options.positionEncoding ?? UTF16_ENCODING] },
-        },
+        capabilities: { general: { positionEncodings: [options.positionEncoding ?? 'utf-16'] } },
         processId: process.pid,
-        rootUri: options.rootUri ?? folders?.[0]?.uri ?? null,
-        workspaceFolders: folders,
+        rootUri: options.rootUri ?? firstFolder?.uri ?? null,
+        workspaceFolders: firstFolder ? options.workspaceFolders : null,
       },
       undefined,
       15_000
@@ -728,15 +699,16 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
     }
     phase = 1;
     sendNotify('initialized', {});
-    if (traceMode !== 'off') {
+    if (traceMode !== OFF_WORD) {
       applyTraceMode(traceMode);
     }
+    const posEnc = rawInit.capabilities.positionEncoding;
     return {
       getState: (): LspClientState => CLIENT_STATES[phase] as LspClientState,
       initializeResult: rawInit as unknown as LspInitializeResult,
       isRunning: (): boolean => phase === 1 && !isExited,
-      negotiatedEncoding:
-        rawInit.capabilities.positionEncoding === UTF8_LSP_ENC ? UTF8_LSP_ENC : UTF16_ENCODING,
+      // oxlint-disable-next-line unicorn/text-encoding-identifier-case -- LSP 3.17 PositionEncodingKind wire literal
+      negotiatedEncoding: posEnc === 'utf-8' ? posEnc : 'utf-16',
       notify: sendNotify,
       pid: child.pid,
       request: sendReq,
@@ -745,7 +717,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
         (stopPromise ??= (async () => {
           if (phase < 3) {
             phase = 2;
-            rejectAll(createRpcError('Stopped'));
+            rejectAll(createRpcError(STOPPED_WORD));
             await sendReq('shutdown', null, undefined, 2000).catch(noop);
             if (!isExited) {
               sendNotify('exit');
@@ -757,9 +729,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
         })()),
     };
   } catch (error: unknown) {
-    if (!isExited) {
-      await waitForClose();
-    }
+    await waitForClose();
     phase = 3;
     throw error;
   }
@@ -805,14 +775,16 @@ export function notifyTextDocument(
   uri: string,
   extra?: Readonly<Record<string, unknown>>
 ): boolean {
-  const docProp = extra?.textDocument;
+  const isOpen = Boolean(extra?.languageId);
   return (
     isValidUri(uri) &&
     session.notify(
       TEXT_DOC_PREFIX + subMethod,
-      subMethod === 'didOpen' && !isRecord(docProp)
-        ? withDocUri(uri, undefined, extra)
-        : withDocUri(uri, extra, isRecord(docProp) ? docProp : undefined)
+      withDocUri(
+        uri,
+        isOpen ? undefined : extra,
+        (isOpen ? extra : extra?.textDocument) as Readonly<Record<string, unknown>> | undefined
+      )
     )
   );
 }
@@ -862,28 +834,24 @@ export async function runCorexFmtCli(
     return null;
   }
 
-  const tempDir = await fsAsync.mkdtemp(pathJoin(getHostTmpdir(), 'cx-fmt-'));
+  const tempDir = await fsAsync.mkdtemp(pathJoin(getHostTmpdir(), 'cx-'));
   const tempFile = pathJoin(tempDir, 'b.cx');
-  let cancelSub: DisposableLike | undefined = undefined;
+  const abortController = new AbortController();
+  const cancelSub = token?.onCancellationRequested(() => abortController.abort());
   try {
     await fsAsync.writeFile(tempFile, sourceText, { mode: 0o600 });
-    const abortController = new AbortController();
-    cancelSub = token?.onCancellationRequested(() => abortController.abort());
-    if (
+    const formatted =
       !isCanceled(token) &&
-      (await new Promise<boolean>((resolve) => {
-        execFileProc(
+      (await new Promise<string | null>((resolve) => {
+        cpExecFile(
           binaryPath,
           ['fmt', ...(isInternalCore ? [INTERNAL_CORE_FLAG] : []), tempFile],
           { signal: abortController.signal, timeout: 5000, windowsHide: true },
-          (execErr) => resolve(!execErr && !isCanceled(token))
+          (execErr) =>
+            resolve(execErr || isCanceled(token) ? null : fsAsync.readFile(tempFile, UTF8_BUF_ENC))
         );
-      }))
-    ) {
-      const formatted = await fsAsync.readFile(tempFile, UTF8_BUF_ENC);
-      return utf8ByteLen(formatted) <= MAX_LSP_CONTENT_LENGTH ? formatted : null;
-    }
-    return null;
+      }));
+    return isStr(formatted) && utf8ByteLen(formatted) <= MAX_LSP_CONTENT_LENGTH ? formatted : null;
   } catch {
     return null;
   } finally {
@@ -910,32 +878,29 @@ export function computeMinimalUtf16Edit(
   const fmtLen = formattedText.length;
   const minLen = numMin(origLen, fmtLen);
 
-  /** Checks whether splitting at `(origIdx, fmtIdx)` tears a surrogate or `\r\n` pair. */
-  function hasTornPair(origIdx: number, fmtIdx: number): boolean {
-    return hasSplitPair(originalText, origIdx) || hasSplitPair(formattedText, fmtIdx);
-  }
-
   let prefixLen = 0;
-  while (
-    prefixLen < minLen &&
-    originalText.charCodeAt(prefixLen) === formattedText.charCodeAt(prefixLen)
-  ) {
+  while (prefixLen < minLen && originalText[prefixLen] === formattedText[prefixLen]) {
     prefixLen += 1;
   }
-  if (prefixLen > 0 && hasTornPair(prefixLen, prefixLen)) {
+  if (
+    prefixLen &&
+    (hasSplitPair(originalText, prefixLen) || hasSplitPair(formattedText, prefixLen))
+  ) {
     prefixLen -= 1;
   }
 
-  const maxSuffix = minLen - prefixLen;
   let suffixLen = 0;
   while (
-    suffixLen < maxSuffix &&
-    originalText.charCodeAt(origLen - 1 - suffixLen) ===
-      formattedText.charCodeAt(fmtLen - 1 - suffixLen)
+    suffixLen < minLen - prefixLen &&
+    originalText[origLen - 1 - suffixLen] === formattedText[fmtLen - 1 - suffixLen]
   ) {
     suffixLen += 1;
   }
-  if (suffixLen > 0 && hasTornPair(origLen - suffixLen, fmtLen - suffixLen)) {
+  if (
+    suffixLen &&
+    (hasSplitPair(originalText, origLen - suffixLen) ||
+      hasSplitPair(formattedText, fmtLen - suffixLen))
+  ) {
     suffixLen -= 1;
   }
 
@@ -947,7 +912,7 @@ export function computeMinimalUtf16Edit(
     if (i === prefixLen) {
       startPos = { character: i - lineStart, line };
     }
-    if (originalText.charCodeAt(i) === 10) {
+    if (originalText[i] === '\n') {
       line += 1;
       lineStart = i + 1;
     }

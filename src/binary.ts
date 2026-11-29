@@ -17,8 +17,6 @@ import { dirname as rawDirname, join as rawJoin, resolve as rawResolve } from 'n
 import type {
   BinaryFileStat,
   BinaryProbeEnv,
-  BinaryResolutionFound,
-  BinaryResolutionMissing,
   BinaryResolutionResult,
   BinaryResolutionSource,
   InternalCoreMode,
@@ -26,14 +24,17 @@ import type {
 
 // --------------------------------------- CONSTS ----------------------------------------
 
+/** Canonical lowercase language, binary, and settings namespace identifier (`'corex'`). */
+export const COREX_ID = 'corex';
+
+/** Shared lowercase `'workspace'` word reused across binary discovery and LSP methods. */
+export const WS_LOWER = 'workspace';
+
+/** Canonical project manifest filename (`'corex.toml'`). */
+export const COREX_TOML = `${COREX_ID}.toml`;
+
 /** Shared alias binding `fs.promises` so downstream modules share one `node:fs` import. */
 export const fsAsync = promises;
-
-/** Local alias binding `fs.statSync` to avoid CJS indirect-call wrappers. */
-const rawStatSync = statSync;
-
-/** Local alias binding `os.homedir` to avoid CJS indirect-call wrappers. */
-const getHomeDir = homedir;
 
 /** Returns the host OS temporary directory path. */
 export const getHostTmpdir = tmpdir;
@@ -65,30 +66,20 @@ export const NOT_FOUND_REASON = 'not-found';
 /** Shared `'configured-path'` binary discovery source literal. */
 const SRC_CFG: BinaryResolutionSource = 'configured-path';
 
+/**
+ * Splits a comma-separated literal table into an array of strings.
+ *
+ * @param csv   Comma-delimited string literal.
+ */
+export function splitCsv(csv: string): string[] {
+  return csv.split(',');
+}
+
 /** Ordered build subdirectories probed relative to `<root>/build` (`../zig-out/bin` escapes `build/`). */
-const BUILD_SUBDIRS = 'stage0,../zig-out/bin,,stage3,stage2,stage1'.split(',');
+const BUILD_SUBDIRS = splitCsv('stage0,../zig-out/bin,,stage3,stage2,stage1');
 
 /** VS Code workspace folder variable token. */
-// oxlint-disable-next-line no-template-curly-in-string -- VS Code setting variable token
-const WORKSPACE_FOLDER_TOKEN = '${workspaceFolder}';
-
-// ----------------------------------- REGEX PATTERNS ------------------------------------
-
-/** Matches POSIX (`/…`) or Windows (`C:\…`, `\\…`) absolute path prefixes without backtracking. */
-const ABS_PATH_PREFIX_RX = /^(?:[a-zA-Z]:[\\/]|\/|\\\\)/;
-
-/** Matches leading tilde home prefix (`~`, `~/…`, `~\…`) without backtracking. */
-const TILDE_PREFIX_RX = /^~(?:[\\/]|$)/;
-
-/** Matches native Windows executable extensions (`.exe`, `.com`) without `.cmd`/`.bat` shims. */
-const WIN_NATIVE_EXT_RX = /\.(?:exe|com)$/i;
-
-/** Matches any path separator or Windows drive colon in a configured path. */
-const PATH_SEP_RX = /[\\/:]/;
-
-/** Matches outer matching `"…"` or `'…'` quotes around a non-empty string without backtracking. */
-// oxlint-disable-next-line prefer-named-capture-group -- positional backreference avoids unmangleable group keys under 25 KB bundle budget
-const OUTER_QUOTES_RX = /^(['"])(.+)\1$/;
+const WORKSPACE_FOLDER_TOKEN = `\${${WS_LOWER}Folder}`;
 
 // -------------------------------------- INTERNALS --------------------------------------
 
@@ -101,7 +92,7 @@ const OUTER_QUOTES_RX = /^(['"])(.+)\1$/;
  */
 function statHostPath(candidatePath: string): BinaryFileStat | null {
   try {
-    return rawStatSync(candidatePath);
+    return statSync(candidatePath);
   } catch {
     return null;
   }
@@ -114,7 +105,8 @@ function statHostPath(candidatePath: string): BinaryFileStat | null {
  */
 function stripOuterQuotes(rawValue: string): string {
   const trimmed = rawValue.trim();
-  return OUTER_QUOTES_RX.exec(trimmed)?.[2]?.trim() ?? trimmed;
+  // oxlint-disable-next-line prefer-named-capture-group -- positional backreference avoids unmangleable group keys under 25 KB bundle budget
+  return /^(['"])(.+)\1$/.exec(trimmed)?.[2]?.trim() ?? trimmed;
 }
 
 /**
@@ -129,14 +121,12 @@ function finishProbe(
   miss?: string,
   source: BinaryResolutionSource = SRC_CFG
 ): BinaryResolutionResult {
-  return hit
-    ? ({ binaryPath: hit, isFound: true, source } as BinaryResolutionFound)
-    : ({
-        binaryPath: null,
-        ...(miss && { configuredCandidate: miss }),
-        isFound: false,
-        reason: miss ? `${SRC_CFG}-${NOT_FOUND_REASON}` : NOT_FOUND_REASON,
-      } as BinaryResolutionMissing);
+  return {
+    binaryPath: hit || null,
+    ...(miss && !hit && { configuredCandidate: miss }),
+    isFound: Boolean(hit),
+    ...(hit ? { source } : { reason: miss ? `${SRC_CFG}-${NOT_FOUND_REASON}` : NOT_FOUND_REASON }),
+  } as BinaryResolutionResult;
 }
 
 /**
@@ -145,15 +135,11 @@ function finishProbe(
  * @param startDirs   Initial directory paths to normalize and walk upward from.
  * @param isWindows   Whether target OS is `'win32'` (case-insensitive deduplication).
  */
-function collectAncestorDirs(startDirs: readonly string[], isWindows: boolean): string[] {
+function collectAncestorDirs(startDirs: readonly string[], isWindows = IS_HOST_WIN): string[] {
   const visited = new Set<string>();
   const dirs: string[] = [];
   for (const rawStart of startDirs) {
-    for (
-      let current = rawStart && resolvePath(rawStart), hop = 0;
-      current && hop <= MAX_ANCESTOR_HOPS;
-      hop += 1
-    ) {
+    for (let current = rawStart && resolvePath(rawStart), hop = 0; current && hop <= 32; hop += 1) {
       const key = isWindows ? current.toLowerCase() : current;
       if (!visited.has(key)) {
         visited.add(key);
@@ -166,25 +152,6 @@ function collectAncestorDirs(startDirs: readonly string[], isWindows: boolean): 
   return dirs;
 }
 
-/**
- * Walks up to `MAX_ANCESTOR_HOPS` parent directories from `seedDirs`, returning the first truthy `visit` match.
- *
- * @param seedDirs   Initial directories to walk upward from.
- * @param visit      Visitor returning a truthy match or falsy to continue.
- */
-function findInAncestors<T>(
-  seedDirs: readonly string[],
-  visit: (dirPath: string) => T | false | null | undefined
-): T | undefined {
-  for (const dirPath of collectAncestorDirs(seedDirs, IS_HOST_WIN)) {
-    const hit = visit(dirPath);
-    if (hit) {
-      return hit;
-    }
-  }
-  return undefined;
-}
-
 // ------------------------------------- PUBLIC API --------------------------------------
 
 /** Shared no-op callback avoiding repeated empty arrow allocations. */
@@ -193,24 +160,18 @@ export function noop(): void {
 }
 
 /**
- * Splits a comma-separated literal table into an array of strings.
- *
- * @param csv   Comma-delimited string literal.
- */
-export function splitCsv(csv: string): string[] {
-  return csv.split(',');
-}
-
-/**
  * Walks up to `MAX_ANCESTOR_HOPS` parent directories from `seedDirs` to locate the nearest `corex.toml`.
  *
  * @param seedDirs   Initial file/workspace directories to search upward from.
  */
 export function findProjectToml(seedDirs: readonly string[]): string | undefined {
-  return findInAncestors(seedDirs, (dirPath) => {
-    const candidate = pathJoin(dirPath, 'corex.toml');
-    return statHostPath(candidate)?.isFile() && candidate;
-  });
+  for (const dirPath of collectAncestorDirs(seedDirs)) {
+    const candidate = pathJoin(dirPath, COREX_TOML);
+    if (statHostPath(candidate)?.isFile()) {
+      return candidate;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -223,10 +184,10 @@ export function isCorexToolchainRoot(
   dirPath: string,
   statLookup: (candidatePath: string) => BinaryFileStat | null = statHostPath
 ): boolean {
-  const [rootCx, stage0Dir, compilerDir] = splitCsv('core/root.cx,stage0,compiler').map((sub) =>
-    statLookup(pathJoin(dirPath, sub))
+  return Boolean(
+    statLookup(pathJoin(dirPath, 'core/root.cx'))?.isFile() &&
+    splitCsv('stage0,compiler').some((sub) => statLookup(pathJoin(dirPath, sub))?.isDirectory())
   );
-  return Boolean(rootCx?.isFile() && (stage0Dir?.isDirectory() || compilerDir?.isDirectory()));
 }
 
 /**
@@ -246,14 +207,11 @@ export function isInternalCoreEnabled(
   return (
     mode === 'always' ||
     (mode === 'auto' &&
-      Boolean(
-        findInAncestors(
-          workspaceDirs[0]
-            ? workspaceDirs
-            : openFilePaths.map((filePath) => filePath && pathDirname(resolvePath(filePath))),
-          (dirPath) => isCorexToolchainRoot(dirPath, statLookup)
-        )
-      ))
+      collectAncestorDirs(
+        workspaceDirs[0]
+          ? workspaceDirs
+          : openFilePaths.map((filePath) => filePath && pathDirname(resolvePath(filePath)))
+      ).some((dirPath) => isCorexToolchainRoot(dirPath, statLookup)))
   );
 }
 
@@ -267,35 +225,32 @@ export function resolveCorexBinary(
   configuredPath: string,
   probeEnv: BinaryProbeEnv = { workspaceDirs: [] }
 ): BinaryResolutionResult {
-  const {
-    env = process.env,
-    homeDir = getHomeDir(),
-    platform = process.platform,
-    statFn,
-    workspaceDirs,
-  } = probeEnv;
-  const isWindows = platform === 'win32';
+  const env = probeEnv.env ?? process.env;
+  const homeDir = probeEnv.homeDir ?? homedir();
+  const { statFn, workspaceDirs } = probeEnv;
+  const isWindows = probeEnv.platform ? probeEnv.platform === 'win32' : IS_HOST_WIN;
   const checkStat = statFn ?? statHostPath;
   const hasPosixBits = !isWindows && (Boolean(statFn) || !IS_HOST_WIN);
 
+  /** Returns `true` when `filePath` is on Windows and lacks a `.exe`/`.com` extension. */
+  function lacksWinExt(filePath: string): boolean {
+    return isWindows && !/\.(?:exe|com)$/i.test(filePath);
+  }
+
   /** Returns `true` when `filePath` is a native executable file (rejecting `.cmd`/`.bat` shims on Windows). */
   function isExecFile(filePath: string): boolean {
-    const stat = (!isWindows || WIN_NATIVE_EXT_RX.test(filePath)) && checkStat(filePath);
+    const stat = !lacksWinExt(filePath) && checkStat(filePath);
     // oxlint-disable-next-line no-bitwise -- POSIX execute-permission bitmask check
     return Boolean(stat && stat.isFile() && (!hasPosixBits || stat.mode & 0o111));
   }
 
   /** Searches `PATH` (`env.PATH ?? env.Path`) for an executable matching `commandName`. */
   function searchPath(commandName: string): string | null {
-    const suffixes = new Set(
-      isWindows && !WIN_NATIVE_EXT_RX.test(commandName)
-        ? `${env.PATHEXT ?? env.Pathext ?? ''};.exe;.com`
-            .toLowerCase()
-            .split(';')
-            .map((ext) => `.${ext.trim()}`.replace('..', '.'))
-            .filter((ext) => WIN_NATIVE_EXT_RX.test(ext))
-        : []
-    ).add('');
+    const suffixes = lacksWinExt(commandName)
+      ? splitCsv(
+          /com.*;\s*\.?exe/i.test(env.PATHEXT ?? env.Pathext ?? '') ? '.com,.exe,' : '.exe,.com,'
+        )
+      : [''];
     for (const rawDir of (env.PATH ?? env.Path ?? '').split(isWindows ? ';' : ':')) {
       const cleanDir = stripOuterQuotes(rawDir);
       for (const suffix of cleanDir ? suffixes : []) {
@@ -311,7 +266,7 @@ export function resolveCorexBinary(
   /** Resolves a non-empty `corex.executablePath` setting value. */
   function resolveConfigured(unquoted: string): BinaryResolutionResult {
     const workspaceRoot = workspaceDirs[0] ? resolvePath(workspaceDirs[0]) : '';
-    const hasTilde = TILDE_PREFIX_RX.test(unquoted);
+    const hasTilde = /^~(?:[\\/]|$)/.test(unquoted);
     if ((hasTilde && !homeDir) || (unquoted.includes(WORKSPACE_FOLDER_TOKEN) && !workspaceRoot)) {
       return finishProbe(null, unquoted);
     }
@@ -319,15 +274,14 @@ export function resolveCorexBinary(
       WORKSPACE_FOLDER_TOKEN,
       workspaceRoot
     );
-    if (!PATH_SEP_RX.test(expanded)) {
+    if (!/[\\/:]/.test(expanded)) {
       return finishProbe(searchPath(expanded), expanded);
     }
     const candidate =
-      workspaceRoot || ABS_PATH_PREFIX_RX.test(expanded)
+      workspaceRoot || /^(?:[a-zA-Z]:[\\/]|\/|\\\\)/.test(expanded)
         ? resolvePath(workspaceRoot, expanded)
         : '';
-    const fullPath =
-      candidate && isWindows && !WIN_NATIVE_EXT_RX.test(candidate) ? `${candidate}.exe` : candidate;
+    const fullPath = candidate && lacksWinExt(candidate) ? `${candidate}.exe` : candidate;
     return finishProbe(isExecFile(fullPath) && fullPath, candidate || expanded);
   }
 
@@ -336,12 +290,12 @@ export function resolveCorexBinary(
     return resolveConfigured(unquoted);
   }
 
-  const binaryName = `corex${isWindows ? '.exe' : ''}`;
+  const binaryName = `${COREX_ID}${isWindows ? '.exe' : ''}`;
   for (const [roots, prefix, source, subDirs = ['']] of [
-    [collectAncestorDirs(workspaceDirs, isWindows), 'build', 'workspace-build', BUILD_SUBDIRS],
-    [workspaceDirs, '../corex/build', 'sibling-corex', BUILD_SUBDIRS],
-    [[stripOuterQuotes(env.COREX_HOME ?? '')], 'bin', 'corex-home'],
-    [[homeDir], '.corex/bin', 'user-home'],
+    [collectAncestorDirs(workspaceDirs, isWindows), 'build', `${WS_LOWER}-build`, BUILD_SUBDIRS],
+    [workspaceDirs, `../${COREX_ID}/build`, `sibling-${COREX_ID}`, BUILD_SUBDIRS],
+    [[stripOuterQuotes(env.COREX_HOME ?? '')], 'bin', `${COREX_ID}-home`],
+    [[homeDir], `.${COREX_ID}/bin`, 'user-home'],
   ] as const) {
     for (const rootDir of roots) {
       for (const subDir of rootDir ? subDirs : []) {
@@ -353,5 +307,5 @@ export function resolveCorexBinary(
     }
   }
 
-  return finishProbe(searchPath('corex'), undefined, 'path');
+  return finishProbe(searchPath(COREX_ID), undefined, 'path');
 }

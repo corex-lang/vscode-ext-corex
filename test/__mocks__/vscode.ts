@@ -78,6 +78,24 @@ export interface MockRange {
   readonly start: MockPosition;
 }
 
+/** Directional cursor selection matching `vscode.Selection`. */
+export interface MockSelection extends MockRange {
+  /** Moving cursor endpoint. */
+  readonly active: MockPosition;
+  /** Fixed selection anchor endpoint. */
+  readonly anchor: MockPosition;
+  /** Whether `start` and `end` coincide. */
+  readonly isEmpty: boolean;
+  /** Whether `anchor` lies strictly after `active`. */
+  readonly isReversed: boolean;
+}
+
+/** Transactional edit builder passed to `TextEditor.edit`. */
+export interface MockTextEditorEdit {
+  /** Queues a replacement edit across `location`. */
+  readonly replace: (location: MockRange, value: string) => void;
+}
+
 /** Cross-file target span matching `vscode.Location`. */
 export interface MockLocation {
   /** Target span within `uri`. */
@@ -140,10 +158,12 @@ export interface MockDiagnostic {
 
 /** Markdown documentation wrapper matching `vscode.MarkdownString`. */
 export interface MockMarkdownString {
-  /** Whether command links are trusted inside this Markdown block. */
-  isTrusted?: boolean;
+  /** Whether command links or safe inline styles (`{ enabledCommands: [] }`) are trusted inside this Markdown block. */
+  isTrusted?: boolean | { readonly enabledCommands: readonly string[] };
   /** Whether safe inline HTML (`<sub>`, `<span>`, `<br>`) is enabled inside this Markdown block. */
   supportHtml?: boolean;
+  /** Whether `$(icon)` Codicon syntax is enabled inside this Markdown block. */
+  supportThemeIcons?: boolean;
   /** Raw Markdown source string. */
   value: string;
 }
@@ -454,14 +474,20 @@ export interface MockTextEditorDecorationType {
   readonly options: MockDecorationRenderOptions;
 }
 
-/** Mock `vscode.TextEditor` recording applied decoration ranges and visible viewport ranges. */
+/** Mock `vscode.TextEditor` recording applied decoration ranges, selections, and visible viewport ranges. */
 export interface MockTextEditor {
   /** Applied decoration ranges keyed by `MockTextEditorDecorationType.key`. */
   readonly decorations: Map<string, readonly MockRange[]>;
   /** Underlying open text document. */
   readonly document: MockTextDocument;
+  /** Applies an atomic batch of replacements to `document`. */
+  readonly edit: (callback: (editBuilder: MockTextEditorEdit) => void) => Promise<boolean>;
   /** Reads the most recent `MockRange[]` applied for `decorationType`. */
   readonly getDecorations: (decorationType: MockTextEditorDecorationType) => readonly MockRange[];
+  /** Primary selection (`selections[0]`). */
+  selection: MockSelection;
+  /** Active editor selections (fires `onDidChangeTextEditorSelection` on assignment). */
+  selections: readonly MockSelection[];
   /** Applies `ranges` for `decorationType` on this editor. */
   readonly setDecorations: (
     decorationType: MockTextEditorDecorationType,
@@ -469,6 +495,14 @@ export interface MockTextEditor {
   ) => void;
   /** Currently visible viewport line spans in this editor. */
   visibleRanges: readonly MockRange[];
+}
+
+/** Event payload emitted on `window.onDidChangeTextEditorSelection`. */
+export interface MockTextEditorSelectionChangeEvent {
+  /** Updated selections on `textEditor`. */
+  readonly selections: readonly MockSelection[];
+  /** Editor whose selection changed. */
+  readonly textEditor: MockTextEditor;
 }
 
 /** Event payload emitted on `window.onDidChangeTextEditorVisibleRanges`. */
@@ -604,6 +638,19 @@ export interface RangeConstructor {
   new (start: MockPosition, end: MockPosition): MockRange;
   /** Creates a `MockRange` from `(startLine, startCharacter, endLine, endCharacter)`. */
   new (startLine: number, startCharacter: number, endLine: number, endCharacter: number): MockRange;
+}
+
+/** Constructible `Selection` factory supporting 2-arg `Position` and 4-arg coordinate forms. */
+export interface SelectionConstructor {
+  /** Creates a `MockSelection` from `anchor` and `active` positions. */
+  new (anchor: MockPosition, active: MockPosition): MockSelection;
+  /** Creates a `MockSelection` from `(anchorLine, anchorCharacter, activeLine, activeCharacter)`. */
+  new (
+    anchorLine: number,
+    anchorCharacter: number,
+    activeLine: number,
+    activeCharacter: number
+  ): MockSelection;
 }
 
 /** Constructible `Location` factory type. */
@@ -917,6 +964,9 @@ let activeEditorEmitter = buildEventEmitter<MockTextEditor | undefined>();
 /** Event emitter backing `vscode.window.onDidChangeTextEditorVisibleRanges`. */
 let visibleRangesEmitter = buildEventEmitter<MockTextEditorVisibleRangesChangeEvent>();
 
+/** Event emitter backing `vscode.window.onDidChangeTextEditorSelection`. */
+let editorSelectionEmitter = buildEventEmitter<MockTextEditorSelectionChangeEvent>();
+
 /**
  * Normalizes a `file://` URL string so drive letters are lowercase (`file:///d:/…`).
  *
@@ -1006,6 +1056,43 @@ function createRange(
 }
 
 /**
+ * Constructor function backing `Selection` (supports both 2-arg `Position` and 4-arg coordinate forms).
+ *
+ * @param anchorOrLine     Anchor `MockPosition` or zero-based anchor line.
+ * @param activeOrAncCol   Active `MockPosition` or zero-based anchor character.
+ * @param activeLine       Optional zero-based active line.
+ * @param activeCol        Optional zero-based active character.
+ */
+function createSelection(
+  anchorOrLine: MockPosition | number,
+  activeOrAncCol: MockPosition | number,
+  activeLine?: number,
+  activeCol?: number
+): MockSelection {
+  const anchor =
+    typeof anchorOrLine === 'number' && typeof activeOrAncCol === 'number'
+      ? createPosition(anchorOrLine, activeOrAncCol)
+      : (anchorOrLine as MockPosition);
+  const active =
+    typeof anchorOrLine === 'number' && typeof activeOrAncCol === 'number'
+      ? createPosition(activeLine ?? anchorOrLine, activeCol ?? activeOrAncCol)
+      : (activeOrAncCol as MockPosition);
+  const isReversed =
+    anchor.line > active.line ||
+    (anchor.line === active.line && anchor.character > active.character);
+  const start = isReversed ? active : anchor;
+  const end = isReversed ? anchor : active;
+  return {
+    active,
+    anchor,
+    end,
+    isEmpty: start.line === end.line && start.character === end.character,
+    isReversed,
+    start,
+  };
+}
+
+/**
  * Constructor function backing `Location`.
  *
  * @param uri     Target document URI.
@@ -1086,8 +1173,8 @@ function createDiagnostic(range: MockRange, message: string, severity = 0): Mock
  * @param value       Initial Markdown string (`''` by default).
  * @param isTrusted   Optional trust flag.
  */
-function createMarkdownString(value = '', isTrusted?: boolean): MockMarkdownString {
-  return { isTrusted, value };
+function createMarkdownString(value = '', supportThemeIcons?: boolean): MockMarkdownString {
+  return { supportThemeIcons, value };
 }
 
 /**
@@ -1382,6 +1469,9 @@ export const Position: PositionConstructor = createPosition as unknown as Positi
 
 /** Mock `vscode.Range` constructor. */
 export const Range: RangeConstructor = createRange as unknown as RangeConstructor;
+
+/** Mock `vscode.Selection` constructor. */
+export const Selection: SelectionConstructor = createSelection as unknown as SelectionConstructor;
 
 /** Mock `vscode.Location` constructor. */
 export const Location: LocationConstructor = createLocation as unknown as LocationConstructor;
@@ -1679,6 +1769,9 @@ export const window = {
   get onDidChangeActiveTextEditor(): MockEvent<MockTextEditor | undefined> {
     return activeEditorEmitter.event;
   },
+  get onDidChangeTextEditorSelection(): MockEvent<MockTextEditorSelectionChangeEvent> {
+    return editorSelectionEmitter.event;
+  },
   get onDidChangeTextEditorVisibleRanges(): MockEvent<MockTextEditorVisibleRangesChangeEvent> {
     return visibleRangesEmitter.event;
   },
@@ -1874,6 +1967,7 @@ export function resetVscodeMock(): void {
   configEmitter.dispose();
   activeEditorEmitter.dispose();
   visibleRangesEmitter.dispose();
+  editorSelectionEmitter.dispose();
   openDocEmitter = buildEventEmitter<MockTextDocument>();
   changeDocEmitter = buildEventEmitter<MockTextDocumentChangeEvent>();
   saveDocEmitter = buildEventEmitter<MockTextDocument>();
@@ -1883,6 +1977,7 @@ export function resetVscodeMock(): void {
   configEmitter = buildEventEmitter<MockConfigurationChangeEvent>();
   activeEditorEmitter = buildEventEmitter<MockTextEditor | undefined>();
   visibleRangesEmitter = buildEventEmitter<MockTextEditorVisibleRangesChangeEvent>();
+  editorSelectionEmitter = buildEventEmitter<MockTextEditorSelectionChangeEvent>();
 }
 
 /**
@@ -2046,11 +2141,36 @@ export function openMockTextEditor(
 ): MockTextEditor {
   const decorations = new Map<string, readonly MockRange[]>();
   const lastLine = Math.max(0, document.lineCount - 1);
+  let currentSels: readonly MockSelection[] = [createSelection(0, 0, 0, 0)];
   const editor: MockTextEditor = {
     decorations,
     document,
+    edit(callback: (editBuilder: MockTextEditorEdit) => void): Promise<boolean> {
+      const queued: MockTextEdit[] = [];
+      callback({
+        replace(location: MockRange, value: string): void {
+          queued.push(createTextEdit(location, value));
+        },
+      });
+      const wsEdit = createWorkspaceEdit();
+      wsEdit.set(document.uri, queued);
+      return workspace.applyEdit(wsEdit);
+    },
     getDecorations(decorationType: MockTextEditorDecorationType): readonly MockRange[] {
       return decorations.get(decorationType.key) ?? [];
+    },
+    get selection(): MockSelection {
+      return currentSels[0] ?? createSelection(0, 0, 0, 0);
+    },
+    set selection(nextSel: MockSelection) {
+      editor.selections = [nextSel];
+    },
+    get selections(): readonly MockSelection[] {
+      return currentSels;
+    },
+    set selections(nextSels: readonly MockSelection[]) {
+      currentSels = [...nextSels];
+      editorSelectionEmitter.fire({ selections: currentSels, textEditor: editor });
     },
     setDecorations(
       decorationType: MockTextEditorDecorationType,
