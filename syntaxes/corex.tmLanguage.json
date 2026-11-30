@@ -1743,7 +1743,7 @@
         {
           "comment": "Async and await concurrency keywords",
           "name": "keyword.control.async.corex",
-          "match": "\\b(?:async|await)\\b"
+          "match": "(?<!\\.)\\b(?:async|await)\\b(?!\\.)"
         },
         {
           "comment": "Control-flow, branching, loop, defer, and recovery keywords",

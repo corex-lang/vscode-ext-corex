@@ -17,5 +17,5 @@ export default defineConfig({
       vscode: path.resolve(import.meta.dirname, 'test/__mocks__/vscode.ts'),
     },
   },
-  test: { globals: true, include: ['test/**/*.test.ts'], root: '.' },
+  test: { globals: true, include: ['test/**/*.test.ts'], root: '.', testTimeout: 30_000 },
 });

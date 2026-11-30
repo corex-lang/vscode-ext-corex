@@ -475,16 +475,21 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
     }
   }, 30_000);
 
-  it('enforces all 3 strict scope invariants across all >= 5 real ../corex/stdlib/cx/**/*.cx modules', async () => {
+  it('enforces all 3 strict scope invariants across all >= 16 real ../corex/stdlib/cx/**/*.cx modules (including STD-03)', async () => {
     const cxFilePaths = await collectCxFiles(path.resolve(COREX_ROOT, 'stdlib', 'cx'));
-    expect(cxFilePaths.length).toBeGreaterThanOrEqual(5);
+    expect(cxFilePaths.length).toBeGreaterThanOrEqual(16);
 
+    const fileBasenames = new Set<string>();
     const grammar = getCorexGrammar();
     for (const filePath of cxFilePaths) {
+      fileBasenames.add(path.basename(filePath));
       assertStrictCorexScopeInvariants(
         path.relative(COREX_ROOT, filePath),
         tokenizeNonWhitespace(grammar, await readFile(filePath, 'utf8'))
       );
+    }
+    for (const std03Module of ['async.cx', 'crypto.cx', 'http.cx', 'net.cx', 'sync.cx']) {
+      expect(fileBasenames.has(std03Module)).toBe(true);
     }
   }, 60_000);
 
@@ -1736,11 +1741,52 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
 
     const useModTokens = tokenizeNonWhitespace(
       getCorexGrammar(),
-      'pub mod async;\nuse cx.str.{String};\nuse cx.async.{TaskScope};\n'
+      [
+        'pub mod async;',
+        'use cx.str.{String};',
+        'use cx.async.{TaskGroup, TaskHandle};',
+        'use cx.{async, crypto, http, net, sync};',
+        '@std_cap_boundary(emits: [entropy, blocking_sync, net, fs], clears: [ffi, unsafe_op, may_panic])',
+        '@no_block @not_send @not_sync @secret @linear',
+        'pub async fn probe_std03(a_lock: &async.Mutex, s_lock: &sync.Mutex, vec_in: Simd[u32, 4]) -> Simd[u32, 4] {',
+        '    let seed = @ctx_next_rng_seed();',
+        '    _ = seed;',
+        '    let rotated = @simd_rotl(@simd_rotr(@simd_shuffle(vec_in, [1, 2, 3, 0]), 7_u32), 3_u32);',
+        String.raw`    let wire = b"HTTP/1.1 200 OK\r\n\r\n";`,
+        '    _ = (a_lock, s_lock, wire);',
+        '    yield_now().await;',
+        '    rotated',
+        '}',
+      ].join('\n')
     );
-    assertStrictCorexScopeInvariants('iss007-keyword-prim-modules', useModTokens);
+    assertStrictCorexScopeInvariants('iss007-and-std03-modules-intrinsics', useModTokens);
     expect(findToken(useModTokens, 'async', 0).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(useModTokens, 'str').leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(useModTokens, 'async', 1).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(useModTokens, 'TaskGroup').leafScope).toBe('support.type.prelude.corex');
+    expect(findToken(useModTokens, 'TaskHandle').leafScope).toBe('support.type.prelude.corex');
+    expect(findToken(useModTokens, 'std_cap_boundary').leafScope).toBe(
+      'storage.type.annotation.corex'
+    );
+    expect(findToken(useModTokens, 'emits').leafScope).toBe('variable.other.property.corex');
+    expect(findToken(useModTokens, 'clears').leafScope).toBe('variable.other.property.corex');
+    expect(findToken(useModTokens, 'no_block').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(useModTokens, 'not_send').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(useModTokens, 'not_sync').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(useModTokens, 'secret').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(useModTokens, 'linear').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(useModTokens, 'async', 3).leafScope).toBe('keyword.control.async.corex');
+    expect(findToken(useModTokens, 'async', 4).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(useModTokens, 'sync', 1).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(useModTokens, 'ctx_next_rng_seed').leafScope).toBe(
+      'storage.type.annotation.corex'
+    );
+    expect(findToken(useModTokens, 'simd_rotl').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(useModTokens, 'simd_rotr').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(useModTokens, 'simd_shuffle').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(useModTokens, String.raw`\r`, 0).leafScope).toBe(
+      'constant.character.escape.corex'
+    );
+    expect(findToken(useModTokens, 'await').leafScope).toBe('keyword.control.async.await.corex');
   });
 });

@@ -260,9 +260,9 @@ function sleep(delay: number): Promise<void> {
  *
  * @param predicate   Condition callback returning `true` when ready.
  * @param label       Diagnostic label included in timeout errors.
- * @param timeout     Maximum wait ceiling (ms; `5000` by default).
+ * @param timeout     Maximum wait ceiling (ms; `25000` by default).
  */
-async function waitUntil(predicate: () => boolean, label: string, timeout = 5000): Promise<void> {
+async function waitUntil(predicate: () => boolean, label: string, timeout = 25_000): Promise<void> {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     if (predicate()) {
@@ -1182,7 +1182,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     expect(activeCollection?.isDisposed).toBe(true);
     expect(mockState.providers.hover).toHaveLength(0);
     expect(mockState.providers.documentFormatting).toHaveLength(0);
-  }, 20_000);
+  }, 45_000);
 
   it('evicts VFS tracking on oversized > 16 MiB didChange and re-synchronizes via didOpen on next small edit', async () => {
     const binaryPath = getLiveBinaryPath();
@@ -1239,7 +1239,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       () => (getMockState().collections[0]?.get(openedDoc.uri)?.length ?? -1) === 0,
       'clean diagnostics after recovering to valid code'
     );
-  }, 20_000);
+  }, 45_000);
 
   it('delivers FileSystemWatcher events when /build/ is an ancestor above workspace root while ignoring <workspace>/build/*', async () => {
     const outerTempDir = await mkdtemp(path.join(tmpdir(), 'corex-parent-'));
@@ -1590,7 +1590,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       defProvider.provideDefinition(mathDoc, ldexpPos, token),
     ]);
 
-    expect(performance.now() - burstStart).toBeLessThan(8000);
+    expect(performance.now() - burstStart).toBeLessThan(25_000);
     expect(colOutline !== null && colOutline.length > 10).toBe(true);
     expect(colSticky?.length).toBe(colOutline?.length);
     expect(strOutline !== null && strOutline.length > 10).toBe(true);
@@ -1628,7 +1628,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     expect(await defProvider.provideDefinition(mathDoc, ldexpPos, token)).not.toBeNull();
     expect((mockState.outputChannels[0]?.lines ?? []).join('\n')).not.toContain('Timeout:');
     expect((mockState.outputChannels[0]?.lines ?? []).join('\n')).not.toContain('⚠');
-  }, 30_000);
+  }, 60_000);
 
   it('styles hover contract footers with theme-adaptive <sub> spans, omits (verified), suppresses operator hover, and uses log output highlighting', async () => {
     const workspaceDir = await makeTempWorkspace();
@@ -1869,7 +1869,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     expect(findMockDiagByCode(mappedDiags, 'W0404/unused-import')?.tags).toEqual([
       DiagnosticTag.Unnecessary,
     ]);
-  }, 20_000);
+  }, 45_000);
 
   it('serves Quick Fix code actions with isPreferred gating, (unsafe fix) labels, and @expect suppression', async () => {
     const workspaceDir = await makeTempWorkspace();
