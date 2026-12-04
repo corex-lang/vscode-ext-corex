@@ -475,9 +475,9 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
     }
   }, 30_000);
 
-  it('enforces all 3 strict scope invariants across all >= 16 real ../corex/stdlib/cx/**/*.cx modules (including STD-03)', async () => {
+  it('enforces all 3 strict scope invariants across all >= 20 real ../corex/stdlib/cx/**/*.cx modules (including STD-03 and STD-04)', async () => {
     const cxFilePaths = await collectCxFiles(path.resolve(COREX_ROOT, 'stdlib', 'cx'));
-    expect(cxFilePaths.length).toBeGreaterThanOrEqual(16);
+    expect(cxFilePaths.length).toBeGreaterThanOrEqual(20);
 
     const fileBasenames = new Set<string>();
     const grammar = getCorexGrammar();
@@ -488,10 +488,20 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
         tokenizeNonWhitespace(grammar, await readFile(filePath, 'utf8'))
       );
     }
-    for (const std03Module of ['async.cx', 'crypto.cx', 'http.cx', 'net.cx', 'sync.cx']) {
-      expect(fileBasenames.has(std03Module)).toBe(true);
+    for (const requiredModule of [
+      'async.cx',
+      'bench.cx',
+      'cli.cx',
+      'crypto.cx',
+      'http.cx',
+      'net.cx',
+      'serde.cx',
+      'sync.cx',
+      'test.cx',
+    ]) {
+      expect(fileBasenames.has(requiredModule)).toBe(true);
     }
-  }, 60_000);
+  }, 90_000);
 
   it('enforces all 3 strict scope invariants across all >= 10 fenced cx showcases in COMPARISONS.md', async () => {
     const showcases = extractCxShowcases(
@@ -1788,5 +1798,166 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
       'constant.character.escape.corex'
     );
     expect(findToken(useModTokens, 'await').leafScope).toBe('keyword.control.async.await.corex');
+  });
+
+  it('scopes Phase 11.3 STD-04 CLI/Serde/Test/Bench attributes, @derive traits, intrinsics, types, test/bench blocks, and TOML v1.1.0 frontmatter', () => {
+    const std04Snippet = [
+      '#!/usr/bin/env corex',
+      '---',
+      '[package]',
+      String.raw`ansi_prefix = "\e[1m\x1B[0m"`,
+      'released_at = 2026-11-20 11:52Z',
+      'window_start = 07:32',
+      '---',
+      'pub mod test;',
+      'pub mod bench;',
+      'use cx.{bench, cli, serde, test};',
+      'use cx.meta.{FieldInfo, MetaId, TypeInfo, VariantInfo};',
+      '@cli_command(name: "corex-demo", version: "0.0.1", about: "STD-04 fixture")',
+      '@serde(rename_all: .KebabCase, deny_unknown_fields: true)',
+      '@derive(Copy, Equatable, Clone, Debug, Default, Serialize, Deserialize, Arbitrary)',
+      'pub struct DemoArgs {',
+      '    @arg(short: .Some(\'o\'), long: "output", env: .Some("COREX_OUT"))',
+      '    @serde(rename: .Some("out-path"), skip_if_none: true)',
+      '    pub output_path: str? = .None,',
+      '    @flag(short: .Some(\'v\'), long: "verbose", negatable: true)',
+      '    pub is_verbose: bool = false,',
+      '}',
+      '@cli_command(name: "sub")',
+      'pub enum DemoSub {',
+      '    @cli_subcommand(name: "check", alias: .Some("c"))',
+      '    Check(DemoArgs),',
+      '}',
+      '@no_fuzz_instrument',
+      'pub fn inspect_meta(meta_id: MetaId, info: TypeInfo, field: FieldInfo, variant: VariantInfo) -> *mut opaque {',
+      '    let resolved = @type_info_id(meta_id);',
+      '    let rng_seed = @ctx_next_rng_seed();',
+      '    let kept = @black_box[u64](rng_seed);',
+      '    _ = (info, field, variant, resolved, kept);',
+      '    @tls_alloc_state()',
+      '}',
+      'pub fn invoke_std04(arena: &mut Arena, raw_args: &[str], samples: &mut [f64]) {',
+      '    _ = cx.cli.parse_from_slice[DemoArgs](raw_args);',
+      '    _ = cx.serde.json.from_str[DemoArgs](arena, "{}");',
+      String.raw`    let cst = cx.serde.toml.parse_cst(arena, "[pkg]\n");`,
+      '    if cst is .Ok(parsed_cst) {',
+      '        _ = cx.serde.toml.TomlEditor.new(arena, &parsed_cst);',
+      '    }',
+      '    _ = cx.bench.compute_mad_stats(samples);',
+      '}',
+      '@test(should_panic: false, timeout_ms: 2_000)',
+      'test "unit cli parser" {',
+      '    let cli_command = 1_u32;',
+      '    let black_box_local = cli_command;',
+      '    _ = black_box_local;',
+      '}',
+      'test "fuzz property" (inp: DemoArgs) {',
+      '    _ = @black_box(inp);',
+      '}',
+      'async test "deterministic sim probe" {',
+      '    _ = cx.test.sim.run_with_seed(cx.test.sim.SimConfig { seed: 7_u64 }, || {});',
+      '}',
+      '@bench(warmup_ms: 50, sample_count: 20)',
+      'bench "mad stats microbench" (bencher: &mut Bencher) {',
+      '    bencher.iter(|| @black_box(42_u64));',
+      '}',
+    ].join('\n');
+
+    const tokens = tokenizeNonWhitespace(getCorexGrammar(), std04Snippet);
+    assertStrictCorexScopeInvariants('std04-surface-parity', tokens);
+
+    // TOML v1.1.0 `\e`, `\xHH`, and optional-seconds DateTime / LocalTime in frontmatter:
+    expect(findToken(tokens, String.raw`\e`).leafScope).toBe(
+      'constant.character.escape.toml.corex'
+    );
+    expect(findToken(tokens, String.raw`\x1B`).leafScope).toBe(
+      'constant.character.escape.toml.corex'
+    );
+    expect(findToken(tokens, '2026-11-20 11:52Z').leafScope).toBe(
+      'constant.other.datetime.toml.corex'
+    );
+    expect(findToken(tokens, '07:32').leafScope).toBe('constant.other.datetime.toml.corex');
+
+    // Module declarations (`pub mod test;`, `pub mod bench;`):
+    expect(findToken(tokens, 'test', 0).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'bench', 0).leafScope).toBe('entity.name.namespace.corex');
+
+    // Attributes (`@cli_command`, `@cli_subcommand`, `@arg`, `@flag`, `@serde`, `@test`, `@bench`, `@no_fuzz_instrument`):
+    const attrOccurrences: readonly (readonly [string, number])[] = [
+      ['cli_command', 0],
+      ['cli_subcommand', 0],
+      ['arg', 0],
+      ['flag', 0],
+      ['serde', 1],
+      ['serde', 2],
+      ['derive', 0],
+      ['no_fuzz_instrument', 0],
+      ['test', 2],
+      ['bench', 3],
+    ];
+    for (const [attrName, occ] of attrOccurrences) {
+      expect(findToken(tokens, attrName, occ).leafScope).toBe('storage.type.annotation.corex');
+    }
+
+    // `@derive(Serialize, Deserialize, Arbitrary)` trait scopes:
+    for (const deriveTrait of [
+      'Clone',
+      'Debug',
+      'Default',
+      'Serialize',
+      'Deserialize',
+      'Arbitrary',
+    ]) {
+      expect(findToken(tokens, deriveTrait).leafScope).toBe('entity.name.type.interface.corex');
+    }
+
+    // Reflection & benchmark types (`MetaId`, `TypeInfo`, `FieldInfo`, `VariantInfo`, `Bencher`):
+    for (const metaType of ['FieldInfo', 'MetaId', 'TypeInfo', 'VariantInfo']) {
+      expect(findToken(tokens, metaType, 0).leafScope).toBe('entity.name.type.corex');
+      expect(findToken(tokens, metaType, 1).leafScope).toBe('entity.name.type.corex');
+    }
+    expect(findToken(tokens, 'Bencher').leafScope).toBe('support.type.prelude.corex');
+
+    // Intrinsics (`@type_info_id`, `@ctx_next_rng_seed`, `@black_box`, `@tls_alloc_state`):
+    expect(findToken(tokens, 'type_info_id').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'ctx_next_rng_seed').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'black_box', 0).leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'black_box', 1).leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'black_box', 2).leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'tls_alloc_state').leafScope).toBe('storage.type.annotation.corex');
+
+    // Root qualified `cx.{cli,serde,test,bench}` paths:
+    expect(findToken(tokens, 'cli', 1).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'parse_from_slice').leafScope).toBe(
+      'entity.name.function.member.corex'
+    );
+    expect(findToken(tokens, 'serde', 3).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'json').leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'from_str').leafScope).toBe('entity.name.function.member.corex');
+    expect(findToken(tokens, 'toml', 0).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'toml', 1).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'TomlEditor').leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, 'bench', 2).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'compute_mad_stats').leafScope).toBe(
+      'entity.name.function.member.corex'
+    );
+
+    // `test "…"`, `test "…" (inp: DemoArgs)`, `async test "…"`, and `bench "…" (bencher: &mut Bencher)`:
+    expect(findToken(tokens, 'test', 3).leafScope).toBe('keyword.declaration.test.corex');
+    expect(findToken(tokens, 'test', 4).leafScope).toBe('keyword.declaration.test.corex');
+    expect(findToken(tokens, 'inp', 0).leafScope).toBe('variable.parameter.corex');
+    expect(findToken(tokens, 'async').leafScope).toBe('keyword.control.async.corex');
+    expect(findToken(tokens, 'test', 5).leafScope).toBe('keyword.declaration.test.corex');
+    expect(findToken(tokens, 'test', 6).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'sim', 0).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'run_with_seed').leafScope).toBe('entity.name.function.member.corex');
+    expect(findToken(tokens, 'bench', 4).leafScope).toBe('keyword.declaration.test.corex');
+    expect(findToken(tokens, 'bencher', 0).leafScope).toBe('variable.parameter.corex');
+
+    // Negative check: local bindings named `cli_command` / `black_box_local` stay variables:
+    expect(findToken(tokens, 'cli_command', 2).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'black_box_local', 0).leafScope).toBe(
+      'variable.other.readwrite.corex'
+    );
   });
 });

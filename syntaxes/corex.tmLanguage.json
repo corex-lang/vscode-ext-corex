@@ -90,7 +90,7 @@
           "patterns": [
             {
               "name": "constant.character.escape.toml.corex",
-              "match": "\\\\(?:[btnfr\"\\\\]|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})"
+              "match": "\\\\(?:[btnfre\"\\\\]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})"
             }
           ]
         },
@@ -107,7 +107,7 @@
           "patterns": [
             {
               "name": "constant.character.escape.toml.corex",
-              "match": "\\\\(?:[btnfr\"\\\\]|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})"
+              "match": "\\\\(?:[btnfre\"\\\\]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})"
             }
           ]
         },
@@ -139,7 +139,7 @@
         },
         {
           "name": "constant.other.datetime.toml.corex",
-          "match": "\\b\\d{4}-\\d{2}-\\d{2}(?:[Tt ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:[Zz]|[+-]\\d{2}:\\d{2})?)?\\b|\\b\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?\\b"
+          "match": "\\b\\d{4}-\\d{2}-\\d{2}(?:[Tt ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d++)?)?(?:[Zz]|[+-]\\d{2}:\\d{2})?)?(?![0-9A-Za-z_])|\\b\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d++)?)?\\b"
         },
         {
           "name": "constant.numeric.toml.corex",
@@ -1825,9 +1825,9 @@
           "match": "\\b(?:Option|Result|SourceLoc|FmtSpec|FmtArgs|FmtWriter|Bencher|TaskGroup|TaskHandle)\\b"
         },
         {
-          "comment": "Built-in global prelude traits",
+          "comment": "Built-in global prelude and @derive traits",
           "name": "entity.name.type.interface.corex",
-          "match": "\\b(?:AutoDrop|Clone|Debug|Default|Display|Drop|From|FromError|Future|Hash|Hasher|Iterator|Send|Sync)\\b"
+          "match": "\\b(?:Arbitrary|AutoDrop|Clone|Debug|Default|Deserialize|Display|Drop|From|FromError|Future|Hash|Hasher|Iterator|Send|Serialize|Sync)\\b"
         },
         {
           "comment": "Contextual dot-variant (.Some, .None, .Ok, .Err, .SeqCst)",

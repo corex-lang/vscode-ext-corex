@@ -2388,4 +2388,119 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     editor.selections = [new Selection(3, 37, 3, 40)];
     expect(getMockState().commands.has('type')).toBe(false);
   });
+
+  it('serves documentSymbol outline, textDocument/codeLens, and hover across STD-04 test/bench and @cli_command items', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const std04FilePath = path.join(workspaceDir, 'src', 'main.cx');
+    const std04Source = [
+      '/# STD-04 Extension Outline & CodeLens Probe',
+      '/#',
+      '/# Verifies test, async test, bench, and @cli_command outline and CodeLens surfaces.',
+      '',
+      'use cx.cli;',
+      '',
+      '/| Minimal CLI configuration struct.',
+      '@cli_command(name: "probe", version: "0.0.1")',
+      '@derive(Copy, Equatable, Clone, Debug, Default, Serialize, Deserialize, Arbitrary)',
+      'pub struct ProbeArgs {',
+      '    /| Verbose output toggle.',
+      '    @flag(short: .Some(\'v\'), long: "verbose")',
+      '    pub is_verbose: bool = false,',
+      '}',
+      '',
+      '/| Parses `raw_args` into `ProbeArgs`.',
+      '@no_alloc',
+      'pub fn run_probe(raw_args: &[str], /) -> ProbeArgs!cli.CliError {',
+      '    cli.parse_from_slice[ProbeArgs](raw_args)',
+      '}',
+      '',
+      'test "unit parse empty args" {',
+      '    let empty: [str; 1] = ["probe"];',
+      '    let res = run_probe(&empty);',
+      '    assert(res is .Ok(_));',
+      '}',
+      '',
+      'async test "async test item outline" {',
+      '    let val = @black_box(1_u64);',
+      '    assert(val == 1_u64);',
+      '}',
+      '',
+      'bench "probe parse microbench" (bencher: &mut Bencher) {',
+      '    let args: [str; 1] = ["probe"];',
+      '    bencher.iter(|| run_probe(&args));',
+      '}',
+      '',
+    ].join('\n');
+    await writeFile(std04FilePath, std04Source, 'utf8');
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([workspaceDir]);
+    setWorkspaceConfig({ executablePath: getLiveBinaryPath(), 'lsp.enable': true });
+    const doc = openMockDocument({ fsPath: std04FilePath, text: std04Source });
+
+    activate(createMockExtensionContext());
+    await waitUntil(
+      () =>
+        getMockState().providers.documentSymbol.length === 1 &&
+        (getMockState().collections[0]?.get(doc.uri)?.length ?? -1) === 0,
+      'clean STD-04 diagnostics and registered documentSymbol provider'
+    );
+
+    const { token } = createMockCancelToken();
+    const [symProvider] = getMockState().providers
+      .documentSymbol as readonly DocumentSymbolProviderHandle[];
+    const symbols = (await symProvider?.provideDocumentSymbols(doc, token)) as
+      | readonly { readonly name: string }[]
+      | null;
+    expect(symbols).not.toBeNull();
+    const symbolNames = new Set<string>();
+    for (const sym of symbols ?? []) {
+      symbolNames.add(sym.name);
+    }
+    expect(symbolNames.has('ProbeArgs')).toBe(true);
+    expect(symbolNames.has('run_probe')).toBe(true);
+    expect(symbolNames.has('"unit parse empty args"')).toBe(true);
+    expect(symbolNames.has('"async test item outline"')).toBe(true);
+    expect(symbolNames.has('"probe parse microbench"')).toBe(true);
+
+    const [hoverProvider] = getMockState().providers.hover as readonly HoverProviderHandle[];
+    const parsePos = findAnchoredPosition(std04Source, 'cli.parse_from_slice', 'parse_from_slice');
+    const hoverRes = await hoverProvider?.provideHover(doc, parsePos, token);
+    const hoverMd =
+      typeof hoverRes?.contents === 'string'
+        ? hoverRes.contents
+        : ((hoverRes?.contents as MockMarkdownString | undefined)?.value ?? '');
+    expect(hoverMd).toContain('parse_from_slice');
+
+    // Direct wire check on `textDocument/codeLens` over the live Stage-0 server:
+    const lensClient = await startLspClient({
+      binaryPath: getLiveBinaryPath(),
+      cwd: workspaceDir,
+      workspaceFolders: [{ name: 'lsp-verify', uri: Uri.file(workspaceDir).toString() }],
+    });
+    spawnedClients.push(lensClient);
+    const docUriStr = doc.uri.toString();
+    notifyTextDocument(lensClient, 'didOpen', docUriStr, {
+      languageId: 'corex',
+      text: std04Source,
+      version: 1,
+    });
+    const rawLenses = await lensClient.request('textDocument/codeLens', {
+      textDocument: { uri: docUriStr },
+    });
+    expect(Array.isArray(rawLenses)).toBe(true);
+    const lenses = rawLenses as readonly {
+      readonly command?: {
+        readonly arguments?: readonly unknown[];
+        readonly command?: string;
+        readonly title?: string;
+      };
+    }[];
+    expect(lenses).toHaveLength(3);
+    expect(lenses[0]?.command?.command).toBe('corex.runTest');
+    expect(lenses[0]?.command?.title).toBe('▸ Run test');
+    expect(lenses[1]?.command?.command).toBe('corex.runTest');
+    expect(lenses[2]?.command?.command).toBe('corex.runBench');
+    expect(lenses[2]?.command?.title).toBe('▸ Run bench');
+  }, 45_000);
 });
