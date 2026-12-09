@@ -171,6 +171,16 @@
         "title": "Restart Language Server"
       },
       {
+        "command": "corex.runBench",
+        "category": "CoreX",
+        "title": "Run Benchmark"
+      },
+      {
+        "command": "corex.runTest",
+        "category": "CoreX",
+        "title": "Run Test"
+      },
+      {
         "command": "corex.showOutputChannel",
         "category": "CoreX",
         "title": "Show Output Channel"
@@ -196,6 +206,18 @@
         "title": "Toggle Inlay Hints"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "corex.runBench",
+          "when": "false"
+        },
+        {
+          "command": "corex.runTest",
+          "when": "false"
+        }
+      ]
+    },
     "configuration": {
       "title": "CoreX",
       "properties": {

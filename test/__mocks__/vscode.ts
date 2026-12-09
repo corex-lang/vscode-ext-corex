@@ -306,6 +306,28 @@ export interface MockCodeAction {
   title: string;
 }
 
+/** Command invocation descriptor attached to a `CodeLens` matching `vscode.Command`. */
+export interface MockCommand {
+  /** Optional positional arguments forwarded to `command`. */
+  readonly arguments?: readonly unknown[];
+  /** Registered VS Code command identifier. */
+  readonly command: string;
+  /** Human-readable label rendered inline in the editor. */
+  readonly title: string;
+  /** Optional hover tooltip for the command link. */
+  readonly tooltip?: string;
+}
+
+/** Inline actionable annotation above a declaration matching `vscode.CodeLens`. */
+export interface MockCodeLens {
+  /** Command executed when the user clicks the CodeLens. */
+  command?: MockCommand;
+  /** Whether `command` is populated and ready to render. */
+  readonly isResolved: boolean;
+  /** Document span anchoring the CodeLens line. */
+  range: MockRange;
+}
+
 /** Semantic token legend matching `vscode.SemanticTokensLegend`. */
 export interface MockSemanticTokensLegend {
   /** Ordered modifier names. */
@@ -436,8 +458,8 @@ export interface MockTextLine {
 export interface MockTextDocument {
   /** Document line-ending mode (`EndOfLine.LF = 1`, `EndOfLine.CRLF = 2`). */
   eol: number;
-  /** Returns current full buffer text. */
-  readonly getText: () => string;
+  /** Returns current full buffer text, or the text spanned by `range` when provided. */
+  readonly getText: (range?: MockRange) => string;
   /** Language identifier (`'corex'`, `'plaintext'`, etc.). */
   readonly languageId: string;
   /** Returns the line descriptor at zero-based `line`. */
@@ -583,10 +605,52 @@ export interface MockFileSystemWatcher {
   readonly pattern: string;
 }
 
+/** Options accepted by `window.createTerminal(options)`. */
+export interface MockTerminalOptions {
+  /** Optional working directory path or `Uri`. */
+  readonly cwd?: string | MockUri;
+  /** Optional terminal display name (`'CoreX'`). */
+  readonly name?: string;
+  /** Optional custom shell arguments. */
+  readonly shellArgs?: readonly string[] | string;
+  /** Optional custom shell executable path. */
+  readonly shellPath?: string;
+}
+
+/** Mock VS Code integrated `Terminal` recording `sendText`, `show`, and lifecycle state. */
+export interface MockTerminal {
+  /** Creation options supplied to `window.createTerminal`. */
+  readonly creationOptions: MockTerminalOptions;
+  /** Working directory string or `Uri` configured at creation. */
+  readonly cwd?: string | MockUri;
+  /** Marks the terminal closed (`exitStatus = { code: 0 }`) and disposed. */
+  readonly dispose: () => void;
+  /** Undefined while active; populated once closed or disposed. */
+  exitStatus: { readonly code: number | undefined } | undefined;
+  /** Hides the terminal panel in the UI mock. */
+  readonly hide: () => void;
+  /** Whether `dispose()` has been called. */
+  isDisposed: boolean;
+  /** Last `preserveFocus` argument passed to `show()`. */
+  isLastPreserveFocus?: boolean;
+  /** Whether `show()` is currently active. */
+  isShown: boolean;
+  /** Display name of the terminal. */
+  readonly name: string;
+  /** Appends `text` to `sentTexts` (recording `shouldExecute` in `sentRequests`). */
+  readonly sendText: (text: string, isExecuting?: boolean) => void;
+  /** Ordered command strings dispatched via `sendText`. */
+  readonly sentTexts: string[];
+  /** Reveals the terminal panel. */
+  readonly show: (isPreservingFocus?: boolean) => void;
+}
+
 /** Snapshot of active language providers registered via `vscode.languages`. */
 export interface MockProviderRegistry {
   /** Active `CodeActionsProvider` instances. */
   readonly codeActions: unknown[];
+  /** Active `CodeLensProvider` instances. */
+  readonly codeLens: unknown[];
   /** Active `CompletionItemProvider` instances. */
   readonly completion: unknown[];
   /** Active `DefinitionProvider` instances. */
@@ -751,6 +815,9 @@ export type InlayHintConstructor = new (
 /** Constructible `CodeAction` factory type. */
 export type CodeActionConstructor = new (title: string, kind?: string) => MockCodeAction;
 
+/** Constructible `CodeLens` factory type. */
+export type CodeLensConstructor = new (range: MockRange, command?: MockCommand) => MockCodeLens;
+
 /** Constructible `SemanticTokensLegend` factory type. */
 export type SemanticTokensLegendConstructor = new (
   tokenTypes: readonly string[],
@@ -855,6 +922,12 @@ const outputChannelsState: MockOutputChannel[] = [];
 /** Created status-bar items retained for test inspection. */
 const statusBarItemsState: MockStatusBarItem[] = [];
 
+/** Created integrated terminals retained for test inspection. */
+const terminalsState: MockTerminal[] = [];
+
+/** Simulated host shell path returned by `vscode.env.shell`. */
+let shellPathState = process.platform === 'win32' ? 'pwsh.exe' : '/bin/bash';
+
 /** Created diagnostic collections retained for test inspection. */
 const diagnosticCollectionsState: MockDiagnosticCollection[] = [];
 
@@ -894,6 +967,7 @@ const executedCommandsState: { readonly args: readonly unknown[]; readonly comma
 /** Active language feature providers registered via `vscode.languages`. */
 const providerRegistryState: MockProviderRegistry = {
   codeActions: [],
+  codeLens: [],
   completion: [],
   definition: [],
   documentFormatting: [],
@@ -1312,6 +1386,22 @@ function createCodeAction(title: string, kind?: string): MockCodeAction {
 }
 
 /**
+ * Constructor function backing `CodeLens`.
+ *
+ * @param range     Anchor span in the document.
+ * @param command   Optional command descriptor invoked on click.
+ */
+function createCodeLens(range: MockRange, command?: MockCommand): MockCodeLens {
+  return {
+    command,
+    get isResolved(): boolean {
+      return command !== undefined;
+    },
+    range,
+  };
+}
+
+/**
  * Constructor function backing `SemanticTokensLegend`.
  *
  * @param tokenTypes       Ordered token type names.
@@ -1540,6 +1630,9 @@ export const InlayHint: InlayHintConstructor = createInlayHint as unknown as Inl
 export const CodeAction: CodeActionConstructor =
   createCodeAction as unknown as CodeActionConstructor;
 
+/** Mock `vscode.CodeLens` constructor. */
+export const CodeLens: CodeLensConstructor = createCodeLens as unknown as CodeLensConstructor;
+
 /** Mock `vscode.SemanticTokensLegend` constructor. */
 export const SemanticTokensLegend: SemanticTokensLegendConstructor =
   createSemanticTokensLegend as unknown as SemanticTokensLegendConstructor;
@@ -1565,6 +1658,13 @@ export const EventEmitter: EventEmitterConstructor =
   buildEventEmitter as unknown as EventEmitterConstructor;
 
 // ---------------------- Host Namespaces -----------------------
+
+/** Mock `vscode.env` namespace exposing the host default shell path. */
+export const env = {
+  get shell(): string {
+    return shellPathState;
+  },
+} as const;
 
 /** Mock `vscode.workspace` namespace. */
 export const workspace = {
@@ -1750,6 +1850,43 @@ export const window = {
     statusBarItemsState.push(item);
     return item;
   },
+  createTerminal(
+    nameOrOptions?: string | MockTerminalOptions,
+    shellPath?: string,
+    shellArgs?: readonly string[] | string
+  ): MockTerminal {
+    const options: MockTerminalOptions =
+      typeof nameOrOptions === 'string' || nameOrOptions === undefined
+        ? { name: nameOrOptions, shellArgs, shellPath }
+        : nameOrOptions;
+    const sentTexts: string[] = [];
+    const terminal: MockTerminal = {
+      creationOptions: options,
+      cwd: options.cwd,
+      dispose(): void {
+        terminal.isDisposed = true;
+        terminal.isShown = false;
+        terminal.exitStatus ??= { code: 0 };
+      },
+      exitStatus: undefined,
+      hide(): void {
+        terminal.isShown = false;
+      },
+      isDisposed: false,
+      isShown: false,
+      name: options.name ?? 'Terminal',
+      sendText(text: string): void {
+        sentTexts.push(text);
+      },
+      sentTexts,
+      show(isPreservingFocus?: boolean): void {
+        terminal.isShown = true;
+        terminal.isLastPreserveFocus = isPreservingFocus;
+      },
+    };
+    terminalsState.push(terminal);
+    return terminal;
+  },
   createTextEditorDecorationType(
     options: MockDecorationRenderOptions
   ): MockTextEditorDecorationType {
@@ -1846,6 +1983,9 @@ export const languages = {
     _metadata?: unknown
   ): MockDisposable {
     return registerProviderInBucket(providerRegistryState.codeActions, provider);
+  },
+  registerCodeLensProvider(_selector: unknown, provider: unknown): MockDisposable {
+    return registerProviderInBucket(providerRegistryState.codeLens, provider);
   },
   registerCompletionItemProvider(
     _selector: unknown,
@@ -1944,6 +2084,8 @@ export function resetVscodeMock(): void {
   executedCommandsState.length = 0;
   outputChannelsState.length = 0;
   statusBarItemsState.length = 0;
+  terminalsState.length = 0;
+  shellPathState = process.platform === 'win32' ? 'pwsh.exe' : '/bin/bash';
   diagnosticCollectionsState.length = 0;
   watchersState.length = 0;
   errorMessagesState.length = 0;
@@ -2049,8 +2191,22 @@ export function openMockDocument(options: OpenMockDocumentOptions): MockTextDocu
       : createFileUri(options.fsPath ?? path.resolve('mock.cx'));
   const document: MockTextDocument = {
     eol: options.eol ?? (options.text.includes('\r\n') ? EndOfLine.CRLF : EndOfLine.LF),
-    getText(): string {
-      return documentBuffers.get(document) ?? '';
+    getText(range?: MockRange): string {
+      const fullText = documentBuffers.get(document) ?? '';
+      if (range === undefined) {
+        return fullText;
+      }
+      const lines = fullText.split(DOC_LINE_SPLIT_RX);
+      const startLine = lines[range.start.line] ?? '';
+      if (range.start.line === range.end.line) {
+        return startLine.slice(range.start.character, range.end.character);
+      }
+      const selectedLines = [startLine.slice(range.start.character)];
+      for (let lineIdx = range.start.line + 1; lineIdx < range.end.line; lineIdx += 1) {
+        selectedLines.push(lines[lineIdx] ?? '');
+      }
+      selectedLines.push((lines[range.end.line] ?? '').slice(0, range.end.character));
+      return selectedLines.join(document.eol === EndOfLine.CRLF ? '\r\n' : '\n');
     },
     languageId: options.languageId ?? 'corex',
     lineAt(line: number): MockTextLine {
@@ -2211,6 +2367,15 @@ export function setActiveColorThemeKind(kind: 1 | 2 | 3 | 4): void {
   activeColorThemeKindState = kind;
 }
 
+/**
+ * Sets `vscode.env.shell` for cross-platform terminal shell-escaping verification.
+ *
+ * @param nextShellPath   Simulated default shell executable path.
+ */
+export function setMockShellPath(nextShellPath: string): void {
+  shellPathState = nextShellPath;
+}
+
 /** Returns live references to recorded UI surfaces, providers, commands, and watchers. */
 export function getMockState() {
   return {
@@ -2224,6 +2389,7 @@ export function getMockState() {
     providers: providerRegistryState,
     quickPicks: quickPicksState,
     statusBarItems: statusBarItemsState,
+    terminals: terminalsState,
     warningMessages: warningMessagesState,
     watchers: watchersState,
   };

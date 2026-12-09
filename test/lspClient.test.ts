@@ -59,6 +59,7 @@ import {
   Selection,
   setActiveColorThemeKind,
   setMockEditorVisibleRanges,
+  setMockShellPath,
   setNextDialogChoice,
   setWorkspaceConfig,
   setWorkspaceFolders,
@@ -67,6 +68,7 @@ import {
 } from './__mocks__/vscode';
 import type {
   MockCodeAction,
+  MockCodeLens,
   MockDiagnostic,
   MockDisposable,
   MockHover,
@@ -118,6 +120,15 @@ interface DefinitionProviderHandle {
     position: { readonly character: number; readonly line: number },
     token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
   ) => Promise<unknown>;
+}
+
+/** Structural shape of a registered `CodeLensProvider` in `vscode` mock. */
+interface CodeLensProviderHandle {
+  /** Queries inline test and benchmark `CodeLens` items for `document`. */
+  readonly provideCodeLenses: (
+    document: MockTextDocument,
+    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+  ) => Promise<MockCodeLens[] | null>;
 }
 
 /** Structural shape of a registered `DocumentSymbolProvider` in `vscode` mock. */
@@ -2442,11 +2453,29 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     await waitUntil(
       () =>
         getMockState().providers.documentSymbol.length === 1 &&
+        getMockState().providers.codeLens.length === 1 &&
         (getMockState().collections[0]?.get(doc.uri)?.length ?? -1) === 0,
-      'clean STD-04 diagnostics and registered documentSymbol provider'
+      'clean STD-04 diagnostics and registered documentSymbol/codeLens providers'
     );
+    expect(getMockState().commands.has('corex.runTest')).toBe(true);
+    expect(getMockState().commands.has('corex.runBench')).toBe(true);
 
     const { token } = createMockCancelToken();
+    const [codeLensProvider] = getMockState().providers
+      .codeLens as readonly CodeLensProviderHandle[];
+    const mappedLenses = await codeLensProvider?.provideCodeLenses(doc, token);
+    expect(
+      (mappedLenses ?? []).map((lens) => [
+        lens.range.start.line,
+        lens.command?.command,
+        lens.command?.title,
+      ])
+    ).toEqual([
+      [21, 'corex.runTest', '▸ Run test'],
+      [27, 'corex.runTest', '▸ Run test'],
+      [32, 'corex.runBench', '▸ Run bench'],
+    ]);
+
     const [symProvider] = getMockState().providers
       .documentSymbol as readonly DocumentSymbolProviderHandle[];
     const symbols = (await symProvider?.provideDocumentSymbols(doc, token)) as
@@ -2496,11 +2525,96 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
         readonly title?: string;
       };
     }[];
-    expect(lenses).toHaveLength(3);
-    expect(lenses[0]?.command?.command).toBe('corex.runTest');
-    expect(lenses[0]?.command?.title).toBe('▸ Run test');
-    expect(lenses[1]?.command?.command).toBe('corex.runTest');
-    expect(lenses[2]?.command?.command).toBe('corex.runBench');
-    expect(lenses[2]?.command?.title).toBe('▸ Run bench');
+    expect(lenses.map((lens) => [lens.command?.command, lens.command?.title])).toEqual([
+      ['corex.runTest', '▸ Run test'],
+      ['corex.runTest', '▸ Run test'],
+      ['corex.runBench', '▸ Run bench'],
+    ]);
   }, 45_000);
+
+  it('dispatches corex.runTest and corex.runBench in a reused integrated terminal across shells and gates untrusted workspaces', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const testFilePath = path.join(workspaceDir, 'src', 'main.cx');
+    const sourceText = 'test "unit parse empty args" {\n    assert(true);\n}\n';
+    await writeFile(testFilePath, sourceText, 'utf8');
+
+    const binPath = getLiveBinaryPath();
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([workspaceDir]);
+    setWorkspaceConfig({ executablePath: binPath, 'lsp.enable': false });
+    const doc = openMockDocument({ fsPath: testFilePath, text: sourceText });
+    const directDocPath = doc.uri.fsPath;
+    const parsedDocPath = Uri.parse(doc.uri.toString()).fsPath;
+    openMockTextEditor(doc);
+
+    activate(createMockExtensionContext());
+    await waitUntil(
+      () =>
+        getMockState().commands.has('corex.runTest') &&
+        getMockState().commands.has('corex.runBench'),
+      'registered corex.runTest and corex.runBench commands'
+    );
+
+    // PowerShell: prefixes `&`, quotes with `'…'`, doubles `'`, strips outer wire quotes, and reuses terminal.
+    setMockShellPath(String.raw`C:\Program Files\PowerShell\7\pwsh.exe`);
+    await commands.executeCommand(
+      'corex.runTest',
+      doc.uri.toString(),
+      '"unit parse \'empty\' args"'
+    );
+    expect(getMockState().terminals).toHaveLength(1);
+    const [firstTerm] = getMockState().terminals;
+    expect(firstTerm?.name).toBe('CoreX');
+    expect(firstTerm?.cwd).toBe(Uri.file(workspaceDir).fsPath);
+    expect(firstTerm?.isShown).toBe(true);
+    expect(firstTerm?.isLastPreserveFocus).toBe(true);
+    expect(firstTerm?.sentTexts).toEqual([
+      `& '${binPath}' test --filter 'unit parse ''empty'' args' '${parsedDocPath}'`,
+    ]);
+
+    await commands.executeCommand('corex.runBench', doc.uri, 'probe parse microbench');
+    expect(getMockState().terminals).toHaveLength(1);
+    expect(firstTerm?.sentTexts).toEqual([
+      `& '${binPath}' test --filter 'unit parse ''empty'' args' '${parsedDocPath}'`,
+      `& '${binPath}' bench --filter 'probe parse microbench' '${directDocPath}'`,
+    ]);
+
+    // Missing filter argument falls back cleanly to active `.cx` file without `--filter`.
+    await commands.executeCommand('corex.runTest');
+    expect(firstTerm?.sentTexts[2]).toBe(`& '${binPath}' test '${directDocPath}'`);
+
+    // Exited terminal is disposed and recreated; POSIX shell omits `&` and escapes `'` as `'\''`.
+    if (firstTerm) {
+      firstTerm.exitStatus = { code: 0 };
+    }
+    setMockShellPath('/bin/bash');
+    await commands.executeCommand('corex.runTest', doc.uri.toString(), "it's green");
+    expect(firstTerm?.isDisposed).toBe(true);
+    expect(getMockState().terminals).toHaveLength(2);
+    const [, posixTerm] = getMockState().terminals;
+    expect(posixTerm?.sentTexts).toEqual([
+      String.raw`'${binPath}' test --filter 'it'\''s green' '${parsedDocPath}'`,
+    ]);
+
+    // `cmd.exe` wraps arguments in double quotes and escapes embedded `"` as `""`.
+    if (posixTerm) {
+      posixTerm.exitStatus = { code: 0 };
+    }
+    setMockShellPath(String.raw`C:\Windows\System32\cmd.exe`);
+    await commands.executeCommand('corex.runBench', doc.uri.toString(), 'quote "x" bench');
+    expect(getMockState().terminals).toHaveLength(3);
+    const cmdTerm = getMockState().terminals.at(-1);
+    expect(cmdTerm?.sentTexts).toEqual([
+      `"${binPath}" bench --filter "quote ""x"" bench" "${parsedDocPath}"`,
+    ]);
+
+    // Untrusted workspace blocks execution and displays a Workspace Trust warning toast.
+    setWorkspaceTrusted(false);
+    await commands.executeCommand('corex.runTest', doc.uri.toString(), 'blocked');
+    expect(cmdTerm?.sentTexts).toHaveLength(1);
+    expect(getMockState().warningMessages[0]?.message).toBe('Grant Workspace Trust to run CoreX.');
+
+    await deactivate();
+    expect(cmdTerm?.isDisposed).toBe(true);
+  });
 });

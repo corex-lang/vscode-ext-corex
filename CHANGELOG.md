@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 -   Dedicated non-backtracking TextMate highlighting for `@expect(…)` and `@allow(…)` lint suppression attributes (`W0xxx` warning codes, `kebab-case` rule slugs, and `reason:` strings) alongside `// corex check:` (`file-expect`, `file-allow`, `expect`, `allow`) and `// corex fmt:` (`file-off`, `off`, `on`) comment directives and `-- <reason>` rationales.
 -   `CoreX: Fix All Safe Issues` (`corex.fixAll`), `CoreX: Toggle Formatter` (`corex.toggleFormat`), and one-click `Open Project Config` (`corex.toml` discovery) actions in the Command Palette and `CoreX` status-bar QuickPick menu.
 -   Backtick (`` `…` ``) selection surrounding across code, strings, and comments, plus layout-independent Markdown emphasis/strikethrough (`*…*`, `**…**`, `_…_`, `~…~`) selection surrounding strictly inside `//`, `/|`, and `/#` comments and docstrings.
+-   Inline `▸ Run test` and `▸ Run bench` editor `CodeLens` actions (`corex.runTest` and `corex.runBench`) backed by `textDocument/codeLens`, executing `corex test --filter <name> <file>` and `corex bench --filter <name> <file>` inside a reused `CoreX` integrated terminal with cross-shell (`pwsh`, `cmd.exe`, and POSIX) argument quoting and Workspace Trust gating.
 
 ### Changed
 
