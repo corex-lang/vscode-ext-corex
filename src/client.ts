@@ -31,6 +31,7 @@ import type {
   LspClientState,
   LspInitializeResult,
   LspPosition,
+  LspPositionEncoding,
   LspPublishDiagnosticsParams,
   LspTextEdit,
   RequestCancelToken,
@@ -52,8 +53,15 @@ type PendingEntry = readonly [
 /** Shared alias binding `Array.isArray` to a mangleable identifier. */
 export const { isArray } = Array;
 
+/** Local alias binding `Number.isFinite` to a mangleable identifier. */
+const { isFinite: isFiniteNum } = Number;
+
 /** Shared `'off'` trace-mode literal. */
 export const OFF_WORD = 'off';
+
+/** Default LSP 3.17 UTF-16 position encoding wire literal. */
+// oxlint-disable-next-line unicorn/text-encoding-identifier-case -- LSP 3.17 PositionEncodingKind wire literal
+const UTF16_ENC: LspPositionEncoding = 'utf-16';
 
 /** Shared `'Stopped'` lifecycle label. */
 export const STOPPED_WORD = 'Stopped';
@@ -169,7 +177,7 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
  * @param value   Untrusted `id` property.
  */
 function isRpcId(value: unknown): value is JsonRpcId {
-  return Number.isFinite(value) || (isStr(value) && value.length <= 1024);
+  return isFiniteNum(value) || (isStr(value) && value.length <= 1024);
 }
 
 /**
@@ -195,8 +203,8 @@ function createRpcError(
  */
 function parseRpcError(rpcErr: unknown, onError?: (summary: string) => void): JsonRpcRequestError {
   const err =
-    isRecord(rpcErr) && typeof rpcErr.code === 'number' && isStr(rpcErr.message)
-      ? createRpcError(rpcErr.message, rpcErr.code, rpcErr.data)
+    isRecord(rpcErr) && isFiniteNum(rpcErr.code) && isStr(rpcErr.message)
+      ? createRpcError(rpcErr.message, rpcErr.code as number, rpcErr.data)
       : createRpcError('RPC', -32_603);
   if (err.code > LSP_REQUEST_CANCELED) {
     onError?.(err.message);
@@ -269,7 +277,7 @@ function parseContentLength(headerText: string): number {
       if (!match) {
         return -1;
       }
-      if ((match[1] as string).toLowerCase() === 'content-length') {
+      if (/^content-length$/i.test(match[1] as string)) {
         const lenStr = match[2] as string;
         const val = Number(lenStr);
         if (!/^\d+$/.test(lenStr) || (found >= 0 && found !== val)) {
@@ -367,11 +375,10 @@ export function feedFrameChunk(state: FrameDecoderState, chunk: Buffer): Decoded
   } = state;
 
   const unread = writeOff - readOff;
+  const needed = unread + chunk.length;
   if (writeOff + chunk.length > rxBuf.length) {
     const nextBuf =
-      unread + chunk.length > rxBuf.length
-        ? allocUnsafeBuf(numMax(rxBuf.length * 2, unread + chunk.length))
-        : rxBuf;
+      needed > rxBuf.length ? allocUnsafeBuf(numMax(rxBuf.length * 2, needed)) : rxBuf;
     rxBuf.copy(nextBuf, 0, readOff, writeOff);
     rxBuf = nextBuf;
     readOff = 0;
@@ -485,7 +492,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
    * @param graceMs   Optional graceful wait duration (ms) before falling back to `SIGKILL`.
    */
   function waitForClose(graceMs?: number): Promise<boolean> | boolean {
-    if (!graceMs && !isExited) {
+    if (!graceMs) {
       killChild();
     }
     return (
@@ -548,16 +555,17 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
     token?: RequestCancelToken,
     internalTimeout?: number
   ): Promise<unknown> {
-    if ((phase !== 1 && !internalTimeout) || isCanceled(token)) {
-      throw createRpcError('');
-    }
-    if (pending.size >= 512) {
+    if (pending.size >= 512 && phase === 1 && !isCanceled(token)) {
       throw createRpcError('Busy', -32_803);
     }
 
     nextReqId += 1;
     const reqId = nextReqId;
-    if (!sendFrame({ id: reqId, method, params }, `${method}#${reqId}`)) {
+    if (
+      (phase !== 1 && !internalTimeout) ||
+      isCanceled(token) ||
+      !sendFrame({ id: reqId, method, params }, `${method}#${reqId}`)
+    ) {
       throw createRpcError('');
     }
 
@@ -686,7 +694,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
     const rawInit = await sendReq(
       'initialize',
       {
-        capabilities: { general: { positionEncodings: [options.positionEncoding ?? 'utf-16'] } },
+        capabilities: { general: { positionEncodings: [options.positionEncoding ?? UTF16_ENC] } },
         processId: process.pid,
         rootUri: options.rootUri ?? firstFolder?.uri ?? null,
         workspaceFolders: firstFolder ? options.workspaceFolders : null,
@@ -708,7 +716,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
       initializeResult: rawInit as unknown as LspInitializeResult,
       isRunning: (): boolean => phase === 1 && !isExited,
       // oxlint-disable-next-line unicorn/text-encoding-identifier-case -- LSP 3.17 PositionEncodingKind wire literal
-      negotiatedEncoding: posEnc === 'utf-8' ? posEnc : 'utf-16',
+      negotiatedEncoding: posEnc === 'utf-8' ? posEnc : UTF16_ENC,
       notify: sendNotify,
       pid: child.pid,
       request: sendReq,

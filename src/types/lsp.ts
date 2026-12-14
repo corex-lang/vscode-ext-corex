@@ -184,6 +184,20 @@ export interface LspDidChangeWatchedFilesParams {
   readonly changes: readonly LspFileEvent[];
 }
 
+/** Single file or directory move entry inside `WillRenameFilesParams`. */
+export interface LspFileRename {
+  /** Destination `file://` URI after the move or rename. */
+  readonly newUri: string;
+  /** Source `file://` URI prior to the move or rename. */
+  readonly oldUri: string;
+}
+
+/** Parameters for `workspace/willRenameFiles`. */
+export interface WillRenameFilesParams {
+  /** Ordered file or directory renames requested in the editor workspace. */
+  readonly files: readonly LspFileRename[];
+}
+
 // ------------------ Handshake & Capabilities ------------------
 
 /** Workspace folder descriptor passed in `initialize.params.workspaceFolders`. */
@@ -230,7 +244,7 @@ export interface LspDiagnosticOptions {
 export interface LspCompletionOptions {
   /** Whether `completionItem/resolve` is supported. */
   readonly resolveProvider?: boolean;
-  /** Single-character completion triggers (`['.', '@', ':']`). */
+  /** Single-character completion triggers (`['.', '@', ':', '/', '^']`). */
   readonly triggerCharacters?: readonly string[];
 }
 
@@ -477,6 +491,8 @@ export type LspCompletionItemTag = 1;
 
 /** Single completion candidate inside `LspCompletionList`. */
 export interface LspCompletionItem {
+  /** Optional out-of-band edits applied alongside insertion (e.g., header `use` auto-imports). */
+  readonly additionalTextEdits?: readonly LspTextEdit[];
   /** Optional concise type or signature detail. */
   readonly detail?: string;
   /** Optional documentation string or Markdown block. */

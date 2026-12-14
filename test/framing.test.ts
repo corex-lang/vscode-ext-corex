@@ -434,7 +434,7 @@ describe('computeMinimalUtf16Edit', () => {
   it('returns null when originalText and formattedText are identical', () => {
     expect(computeMinimalUtf16Edit('', '')).toBeNull();
     const canonicalCx =
-      'pub fn add(left_val: i32, right_val: i32) -> i32 {\n    return left_val + right_val;\n}\n';
+      'pub fn add(left_val: i32, right_val: i32): i32 {\n    return left_val + right_val;\n}\n';
     expect(computeMinimalUtf16Edit(canonicalCx, canonicalCx)).toBeNull();
   });
 
@@ -450,8 +450,8 @@ describe('computeMinimalUtf16Edit', () => {
       expect(applyLspTextEdit(singleBefore, singleEdit)).toBe(singleAfter);
     }
 
-    const multiLfBefore = 'pub fn main() -> i32 {\n  let x = 1;\n  return x;\n}\n';
-    const multiLfAfter = 'pub fn main() -> i32 {\n    let x = 1;\n    return x;\n}\n';
+    const multiLfBefore = 'pub fn main(): i32 {\n  let x = 1;\n  return x;\n}\n';
+    const multiLfAfter = 'pub fn main(): i32 {\n    let x = 1;\n    return x;\n}\n';
     const multiLfEdit = computeMinimalUtf16Edit(multiLfBefore, multiLfAfter);
     expect(multiLfEdit).not.toBeNull();
     if (multiLfEdit !== null) {
@@ -459,8 +459,8 @@ describe('computeMinimalUtf16Edit', () => {
       expect(applyLspTextEdit(multiLfBefore, multiLfEdit)).toBe(multiLfAfter);
     }
 
-    const crlfBefore = 'pub fn main() -> i32 {\r\n  return 0;\r\n}\r\n';
-    const lfAfter = 'pub fn main() -> i32 {\n    return 0;\n}\n';
+    const crlfBefore = 'pub fn main(): i32 {\r\n  return 0;\r\n}\r\n';
+    const lfAfter = 'pub fn main(): i32 {\n    return 0;\n}\n';
     const crlfEdit = computeMinimalUtf16Edit(crlfBefore, lfAfter);
     expect(crlfEdit).not.toBeNull();
     if (crlfEdit !== null) {

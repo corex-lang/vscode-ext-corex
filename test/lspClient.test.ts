@@ -50,6 +50,7 @@ import {
   DiagnosticSeverity,
   DiagnosticTag,
   EndOfLine,
+  fireWillRenameFiles,
   getMockState,
   openMockDocument,
   openMockTextEditor,
@@ -69,6 +70,7 @@ import {
 import type {
   MockCodeAction,
   MockCodeLens,
+  MockCompletionList,
   MockDiagnostic,
   MockDisposable,
   MockHover,
@@ -131,6 +133,16 @@ interface CodeLensProviderHandle {
   ) => Promise<MockCodeLens[] | null>;
 }
 
+/** Structural shape of a registered `CompletionItemProvider` in `vscode` mock. */
+interface CompletionProviderHandle {
+  /** Queries completion items at `position` in `document`. */
+  readonly provideCompletionItems: (
+    document: MockTextDocument,
+    position: { readonly character: number; readonly line: number },
+    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+  ) => Promise<MockCompletionList | null>;
+}
+
 /** Structural shape of a registered `DocumentSymbolProvider` in `vscode` mock. */
 interface DocumentSymbolProviderHandle {
   /** Queries hierarchical document symbols for `document`. */
@@ -183,12 +195,12 @@ const VALID_MAIN_CX = [
   '',
   '// Computes the wrapping sum of two 32-bit signed integers.',
   '@no_alloc @no_panic',
-  'pub fn add_pair(left_val: i32, right_val: i32) -> i32 {',
+  'pub fn add_pair(left_val: i32, right_val: i32): i32 {',
   '    left_val +% right_val',
   '}',
   '',
   '// Entry point combining paired sums.',
-  'pub fn main() -> i32 {',
+  'pub fn main(): i32 {',
   '    let total = add_pair(10, 21);',
   '    add_pair(total, total)',
   '}',
@@ -196,9 +208,7 @@ const VALID_MAIN_CX = [
 ].join('\n');
 
 /** Invalid `.cx` module fixture containing a deliberate return-type mismatch (`str` vs `i32`). */
-const INVALID_MAIN_CX = ['pub fn main() -> i32 {', '    return "type_mismatch";', '}', ''].join(
-  '\n'
-);
+const INVALID_MAIN_CX = ['pub fn main(): i32 {', '    return "type_mismatch";', '}', ''].join('\n');
 
 // -------------------------------------- INTERNALS --------------------------------------
 
@@ -327,6 +337,18 @@ function isPrepareRenamePayload(value: unknown): value is LspPrepareRenameResult
  */
 function isWorkspaceEditPayload(value: unknown): value is LspWorkspaceEdit {
   return isRecord(value) && isRecord(value.changes);
+}
+
+/**
+ * Extracts the first file's text edits from a nullable `LspWorkspaceEdit` response.
+ *
+ * @param edit   Workspace edit returned by `textDocument/rename`, or `null`.
+ */
+function extractFirstFileEdits(edit: LspWorkspaceEdit | null): readonly LspTextEdit[] {
+  if (edit?.changes === undefined) {
+    return [];
+  }
+  return Object.values(edit.changes)[0] ?? [];
 }
 
 /**
@@ -835,7 +857,7 @@ describe('Headless corex lsp lifecycle, diagnostics, navigation, tokens, rename,
     const messyUri = Uri.file(path.join(workspaceDir, 'src', 'messy.cx')).toString();
     notifyTextDocument(session, 'didOpen', messyUri, {
       languageId: 'corex',
-      text: 'pub fn messy(a:i32,b:i32)->i32{\nreturn a+b;\n}\n',
+      text: 'pub fn messy(a:i32,b:i32):i32{\nreturn a+b;\n}\n',
       version: 1,
     });
 
@@ -865,16 +887,16 @@ describe('Headless corex lsp lifecycle, diagnostics, navigation, tokens, rename,
 // --------- 2. --internal-core Mode on Live core/*.cx ----------
 
 describe('Headless corex lsp --internal-core mode on ../corex/core/*.cx', () => {
-  it('analyzes real core/atomic.cx and core/root.cx with zero @intrinsic gate errors and non-empty semantic tokens', async () => {
+  it('analyzes real core/atomic.cx and core/lib.cx with zero @intrinsic gate errors and non-empty semantic tokens', async () => {
     const atomicPath = path.resolve(COREX_ROOT, 'core', 'atomic.cx');
-    const rootPath = path.resolve(COREX_ROOT, 'core', 'root.cx');
-    const [atomicText, rootText] = await Promise.all([
+    const libPath = path.resolve(COREX_ROOT, 'core', 'lib.cx');
+    const [atomicText, libText] = await Promise.all([
       readFile(atomicPath, 'utf8'),
-      readFile(rootPath, 'utf8'),
+      readFile(libPath, 'utf8'),
     ]);
 
     const atomicUri = Uri.file(atomicPath).toString();
-    const rootUri = Uri.file(rootPath).toString();
+    const libUri = Uri.file(libPath).toString();
 
     const session = await startLspClient({
       binaryPath: getLiveBinaryPath(),
@@ -884,9 +906,9 @@ describe('Headless corex lsp --internal-core mode on ../corex/core/*.cx', () => 
     });
     spawnedClients.push(session);
 
-    notifyTextDocument(session, 'didOpen', rootUri, {
+    notifyTextDocument(session, 'didOpen', libUri, {
       languageId: 'corex',
-      text: rootText,
+      text: libText,
       version: 1,
     });
     notifyTextDocument(session, 'didOpen', atomicUri, {
@@ -907,16 +929,16 @@ describe('Headless corex lsp --internal-core mode on ../corex/core/*.cx', () => 
       expect(atomicDiag.items).toHaveLength(0);
     }
 
-    const rootDiag = await requestTextDocument(
+    const libDiag = await requestTextDocument(
       session,
       'diagnostic',
-      rootUri,
+      libUri,
       {},
       isDiagnosticReport
     );
-    expect(rootDiag?.kind).toBe('full');
-    if (rootDiag?.kind === 'full') {
-      expect(rootDiag.items).toHaveLength(0);
+    expect(libDiag?.kind).toBe('full');
+    if (libDiag?.kind === 'full') {
+      expect(libDiag.items).toHaveLength(0);
     }
 
     const atomicTokens = await requestTextDocument(
@@ -937,7 +959,7 @@ describe('Standalone CLI formatter (runCorexFmtCli)', () => {
   it('formats unformatted LF and CRLF .cx buffers into canonical 4-space LF output', async () => {
     const binaryPath = getLiveBinaryPath();
     const expectedCanonical = [
-      'pub fn calc(left_val: i32, right_val: i32) -> i32 {',
+      'pub fn calc(left_val: i32, right_val: i32): i32 {',
       '    return left_val + right_val;',
       '}',
       '',
@@ -946,13 +968,13 @@ describe('Standalone CLI formatter (runCorexFmtCli)', () => {
     expect(
       await runCorexFmtCli(
         binaryPath,
-        'pub fn calc(left_val:i32,right_val:i32)->i32{\nreturn left_val+right_val;\n}\n'
+        'pub fn calc(left_val:i32,right_val:i32):i32{\nreturn left_val+right_val;\n}\n'
       )
     ).toBe(expectedCanonical);
 
     const formattedFromCrlf = await runCorexFmtCli(
       binaryPath,
-      'pub fn calc(left_val:i32,right_val:i32)->i32{\r\n  return left_val+right_val;\r\n}\r\n'
+      'pub fn calc(left_val:i32,right_val:i32):i32{\r\n  return left_val+right_val;\r\n}\r\n'
     );
     expect(formattedFromCrlf).toBe(expectedCanonical);
     expect(formattedFromCrlf?.includes('\r')).toBe(false);
@@ -960,11 +982,11 @@ describe('Standalone CLI formatter (runCorexFmtCli)', () => {
     expect(
       await runCorexFmtCli(
         binaryPath,
-        'pub fn banner() -> str {\n    let msg = "\n    line one\n      line two\n    ";\n    msg\n}\n'
+        'pub fn banner(): str {\n    let msg = "\n    line one\n      line two\n    ";\n    msg\n}\n'
       )
     ).toBe(
       [
-        'pub fn banner() -> str {',
+        'pub fn banner(): str {',
         '    let msg = "',
         '        line one',
         '          line two',
@@ -988,7 +1010,7 @@ describe('Standalone CLI formatter (runCorexFmtCli)', () => {
       )
     ).toBeNull();
 
-    expect(await runCorexFmtCli(binaryPath, 'pub fn broken( -> {{{{\n')).toBeNull();
+    expect(await runCorexFmtCli(binaryPath, 'pub fn broken( : {{{{\n')).toBeNull();
   });
 });
 
@@ -1051,7 +1073,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
 
     const crlfDoc = openMockDocument({
       fsPath: path.join(EXT_ROOT, 'sample_cli.cx'),
-      text: 'pub fn cli_only(val:i32)->i32{\r\nreturn val;\r\n}\r\n',
+      text: 'pub fn cli_only(val:i32):i32{\r\nreturn val;\r\n}\r\n',
     });
     const edits = await (
       mockState.providers.documentFormatting[0] as FormattingProviderHandle
@@ -1119,7 +1141,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     ).not.toBeNull();
 
     const syntaxErrCrlfPath = path.join(workspaceDir, 'src', 'broken_crlf.cx');
-    const syntaxErrCrlfText = 'pub fn broken( -> {{{\r\n';
+    const syntaxErrCrlfText = 'pub fn broken( : {{{\r\n';
     await writeFile(syntaxErrCrlfPath, syntaxErrCrlfText, 'utf8');
     const syntaxErrCrlfDoc = openMockDocument({
       fsPath: syntaxErrCrlfPath,
@@ -1420,7 +1442,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     const dimSource = [
       '/# Module header with _not_in_mod_doc and 0_u8', // 0
       '/| Item doc with _not_in_item_doc and 1_u32', // 1
-      'pub fn check(_unused_arg: i32, active: i32) -> i32 {', // 2: `_unused_arg` at [13, 24)
+      'pub fn check(_unused_arg: i32, active: i32): i32 {', // 2: `_unused_arg` at [13, 24)
       '    let _scratch = active + 1;', // 3: `_scratch` at [8, 16)
       '    _ = active;', // 4: `_ = active;` at [4, 15)
       '    _ = _scratch; // trailing _not_in_line_comment 0_u8', // 5: `_ = _scratch;` at [4, 17)
@@ -1614,10 +1636,10 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     expect(ldexpHover).not.toBeNull();
     expect(ldexpDef).not.toBeNull();
 
-    // Remove `: f64` from `fn ln_f64(x: f64, /) -> f64 {` and verify red diagnostics + intact tokens/hover:
+    // Remove `: f64` from `fn ln_f64(x: f64, /): f64 {` and verify red diagnostics + intact tokens/hover:
     changeMockDocument(
       mathDoc,
-      mathText.replace('fn ln_f64(x: f64, /) -> f64 {', 'fn ln_f64(x, /) -> f64 {')
+      mathText.replace('fn ln_f64(x: f64, /): f64 {', 'fn ln_f64(x, /): f64 {')
     );
     await waitUntil(
       () => (mockState.collections[0]?.get(mathDoc.uri)?.length ?? 0) > 0,
@@ -1700,7 +1722,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     const escPath = path.join(workspaceDir, 'src', 'main.cx');
     const escSrc = [
       '@deprecated(since: "0.2.0", reason: "use modern")',
-      'pub fn old_panic_fn(left_val: i32, right_val: i32) -> i32 {',
+      'pub fn old_panic_fn(left_val: i32, right_val: i32): i32 {',
       String.raw`    let s = "lambda \u{03BB} space \u{2004}";`,
       '    _ = s;',
       '    left_val / right_val',
@@ -1767,7 +1789,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       'pub struct OldAligned {',
       '    pub field: u32,',
       '}',
-      'pub fn broken_escape() -> str {',
+      'pub fn broken_escape(): str {',
       String.raw`    "bad \u{D800}"`,
       '}',
       '',
@@ -1790,10 +1812,9 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     const helperPath = path.join(workspaceDir, 'src', 'helper.cx');
     const mainPath = path.join(workspaceDir, 'src', 'main.cx');
     const lintFixture = [
-      'pub mod helper;',
-      'use helper.spare_helper;',
+      'use ./helper.spare_helper;',
       '',
-      'pub fn inspect_lints() -> u32 {',
+      'pub fn inspect_lints(): u32 {',
       '    let c = 0xdeadbeef_u32;',
       '    let hex_mask = 0xdead_beef_u32;',
       '    let unused_local = 42_u32;',
@@ -1801,7 +1822,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '}',
       '',
     ].join('\n');
-    await writeFile(helperPath, 'pub fn spare_helper() -> u32 {\n    1_u32\n}\n', 'utf8');
+    await writeFile(helperPath, 'pub fn spare_helper(): u32 {\n    1_u32\n}\n', 'utf8');
     await writeFile(mainPath, lintFixture, 'utf8');
 
     const mainUri = Uri.file(mainPath).toString();
@@ -1886,7 +1907,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     const workspaceDir = await makeTempWorkspace();
     const fixesPath = path.join(workspaceDir, 'src', 'main.cx');
     const initialFixesCx = [
-      'pub fn verify_quick_fixes() -> u32 {',
+      'pub fn verify_quick_fixes(): u32 {',
       '    let big_dec = 100000_u32;',
       '    let low_hex = 0xdead_beef_u32;',
       '    let unused_slot = 7_u32;',
@@ -1985,7 +2006,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       fixesDoc,
       [
         '@expect(single-char-ident, non-upper-hex-literal, reason: "RFC wire mask")',
-        'pub fn verify_quick_fixes() -> u32 {',
+        'pub fn verify_quick_fixes(): u32 {',
         '    let c = 0xDEAD_BEEF_u32;',
         '    c ^ (c >> 16_u32)',
         '}',
@@ -2016,7 +2037,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       fixesDoc,
       [
         '@expect(single-char-ident, reason: "RFC wire mask")',
-        'pub fn verify_quick_fixes() -> u32 {',
+        'pub fn verify_quick_fixes(): u32 {',
         '    let c = 0xDEAD_BEEF_u32;',
         '    c ^ (c >> 16_u32)',
         '}',
@@ -2065,11 +2086,11 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     ] as const) {
       const filePath = path.join(workspaceDir, 'src', `ranged_${variantLabel}.cx`);
       const cleanSource = [
-        'pub fn helper_calc(val_in: i32) -> i32 {',
+        'pub fn helper_calc(val_in: i32): i32 {',
         '    val_in * 2_i32',
         '}',
         '',
-        'pub fn compute_pipeline(seed_val: i32) -> i32 {',
+        'pub fn compute_pipeline(seed_val: i32): i32 {',
         '    let step_val = helper_calc(seed_val);',
         '    step_val + 10_i32',
         '}',
@@ -2191,7 +2212,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     // [2] Measure `< 2 ms` warm incremental lint turnaround over ranged single-char `didChange` edits:
     const benchPath = path.join(workspaceDir, 'src', 'warm_lint.cx');
     const benchSource = [
-      'pub fn mask_word(word_in: u32) -> u32 {',
+      'pub fn mask_word(word_in: u32): u32 {',
       '    let mask_val = 0xDEAD_BEEF_u32;',
       '    word_in ^ mask_val',
       '}',
@@ -2276,7 +2297,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     const tomlPath = path.join(workspaceDir, 'corex.toml');
     const reloadMainPath = path.join(workspaceDir, 'src', 'main.cx');
     const reloadMainSource = [
-      'pub fn config_probe() -> u32 {',
+      'pub fn config_probe(): u32 {',
       '    let c = 0xdead_beef_u32;',
       '    c ^ (c >> 16_u32)',
       '}',
@@ -2408,7 +2429,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '/#',
       '/# Verifies test, async test, bench, and @cli_command outline and CodeLens surfaces.',
       '',
-      'use cx.cli;',
+      'use cx/cli;',
       '',
       '/| Minimal CLI configuration struct.',
       '@cli_command(name: "probe", version: "0.0.1")',
@@ -2421,7 +2442,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '',
       '/| Parses `raw_args` into `ProbeArgs`.',
       '@no_alloc',
-      'pub fn run_probe(raw_args: &[str], /) -> ProbeArgs!cli.CliError {',
+      'pub fn run_probe(raw_args: &[str], /): ProbeArgs!cli.CliError {',
       '    cli.parse_from_slice[ProbeArgs](raw_args)',
       '}',
       '',
@@ -2617,4 +2638,402 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     await deactivate();
     expect(cmdTerm?.isDisposed).toBe(true);
   });
+
+  it('registers [".", "@", ":", "/", "^"] completion triggers, maps additionalTextEdits auto-imports, and applies workspace/willRenameFiles edits', async () => {
+    const mockDir = await mkdtemp(path.join(tmpdir(), 'corex-phase114a-mock-'));
+    createdTempDirs.push(mockDir);
+    await mkdir(path.join(mockDir, 'src'), { recursive: true });
+    const mainPath = path.join(mockDir, 'src', 'main.cx');
+    const oldModPath = path.join(mockDir, 'src', 'old_mod.cx');
+    const newModPath = path.join(mockDir, 'src', 'new_mod.cx');
+    const mainUriStr = Uri.file(mainPath).toString();
+    const initialMainText = [
+      'use ./old_mod.Helper;',
+      '',
+      'pub fn run(): u32 => Helper.calc();',
+      '',
+    ].join('\n');
+    await writeFile(mainPath, initialMainText, 'utf8');
+
+    const mockServerScript = [
+      'let buf = Buffer.alloc(0);',
+      'let renameCalls = 0;',
+      'function send(msg) {',
+      '  const body = JSON.stringify(msg);',
+      String.raw`  process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\r\n\r\n" + body);`,
+      '}',
+      'process.stdin.on("data", (chunk) => {',
+      '  buf = Buffer.concat([buf, chunk]);',
+      '  while (true) {',
+      String.raw`    const sep = buf.indexOf("\r\n\r\n");`,
+      '    if (sep < 0) break;',
+      String.raw`    const match = /content-length:\s*(\d+)/i.exec(buf.subarray(0, sep).toString("utf8"));`,
+      '    if (!match) break;',
+      '    const len = Number(match[1]);',
+      '    if (buf.length < sep + 4 + len) break;',
+      '    const msg = JSON.parse(buf.subarray(sep + 4, sep + 4 + len).toString("utf8"));',
+      '    buf = buf.subarray(sep + 4 + len);',
+      '    if (msg.method === "initialize") {',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        id: msg.id,',
+      '        result: {',
+      '          capabilities: {',
+      '            completionProvider: { triggerCharacters: [".", "@", ":", "/", "^"] },',
+      '          },',
+      '          serverInfo: { name: "corex-lsp-mock", version: "0.1.0" },',
+      '        },',
+      '      });',
+      '    } else if (msg.method === "textDocument/completion") {',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        id: msg.id,',
+      '        result: {',
+      '          isIncomplete: false,',
+      '          items: [',
+      '            {',
+      '              label: "File",',
+      '              kind: 22,',
+      '              detail: "pub struct File (auto-import cx/fs)",',
+      '              textEdit: {',
+      '                newText: "File",',
+      '                range: { start: { line: 2, character: 21 }, end: { line: 2, character: 23 } },',
+      '              },',
+      '              additionalTextEdits: [',
+      '                {',
+      String.raw`                  newText: "use cx/fs.File;\n",`,
+      '                  range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },',
+      '                },',
+      '              ],',
+      '            },',
+      '            {',
+      '              label: "Helper",',
+      '              kind: 22,',
+      '              detail: "pub struct Helper",',
+      '            },',
+      '          ],',
+      '        },',
+      '      });',
+      '    } else if (msg.method === "workspace/willRenameFiles") {',
+      '      renameCalls += 1;',
+      '      const files = (msg.params && msg.params.files) || [];',
+      '      if (renameCalls === 1 && files.length === 1) {',
+      '        send({',
+      '          jsonrpc: "2.0",',
+      '          id: msg.id,',
+      '          result: {',
+      '            changes: {',
+      `              [${JSON.stringify(mainUriStr)}]: [`,
+      '                {',
+      '                  newText: "use ./new_mod.Helper;",',
+      '                  range: { start: { line: 0, character: 0 }, end: { line: 0, character: 21 } },',
+      '                },',
+      '              ],',
+      '            },',
+      '          },',
+      '        });',
+      '      } else {',
+      '        send({ jsonrpc: "2.0", id: msg.id, result: null });',
+      '      }',
+      '    } else if (msg.method === "shutdown") {',
+      '      send({ jsonrpc: "2.0", id: msg.id, result: null });',
+      '    } else if (msg.method === "exit") {',
+      '      process.exit(0);',
+      '    }',
+      '  }',
+      '});',
+    ].join('\n');
+    await writeFile(path.join(mockDir, 'lsp'), mockServerScript, 'utf8');
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([mockDir]);
+    setWorkspaceConfig({
+      executablePath: process.execPath,
+      'lsp.enable': true,
+      'trace.server': 'verbose',
+    });
+
+    const mainDoc = openMockDocument({ fsPath: mainPath, text: initialMainText });
+    activate(createMockExtensionContext());
+    await waitUntil(
+      () => getMockState().statusBarItems[0]?.text === '$(check-all) CoreX',
+      'Phase 11.4a mock LSP server ready'
+    );
+
+    // [1] Registered completion trigger characters include `/` (`use` paths) and `^` (`^label` targets):
+    expect(getMockState().providers.completionTriggerCharacters).toEqual(['.', '@', ':', '/', '^']);
+
+    // [2] `provideCompletionItems` forwards `additionalTextEdits` for auto-import candidates:
+    const [completionProvider] = getMockState().providers
+      .completion as readonly CompletionProviderHandle[];
+    expect(completionProvider).toBeDefined();
+    const completionList = await completionProvider?.provideCompletionItems(
+      mainDoc,
+      new Position(2, 23),
+      createMockCancelToken().token
+    );
+    expect(completionList?.isIncomplete).toBe(false);
+    expect(completionList?.items).toHaveLength(2);
+    expect(completionList?.items[0]?.label).toBe('File');
+    expect(completionList?.items[0]?.insertText).toBe('File');
+    expect(completionList?.items[0]?.additionalTextEdits).toEqual([
+      { newText: 'use cx/fs.File;\n', range: new Range(0, 0, 0, 0) },
+    ]);
+    expect(completionList?.items[1]?.label).toBe('Helper');
+    expect(completionList?.items[1]?.additionalTextEdits).toBeUndefined();
+
+    // [3] `workspace.onWillRenameFiles` filters non-`file:` URIs and applies cross-file `use` edits:
+    const appliedEdits = await fireWillRenameFiles([
+      { newUri: Uri.file(newModPath), oldUri: Uri.file(oldModPath) },
+      { newUri: Uri.parse('untitled:Scratch-2'), oldUri: Uri.parse('untitled:Scratch-1') },
+    ]);
+    expect(appliedEdits).toHaveLength(1);
+    expect(mainDoc.getText()).toContain('use ./new_mod.Helper;');
+
+    // [4] `null` server response and non-`file:`-only renames resolve cleanly without spurious edits:
+    const nullEdits = await fireWillRenameFiles([
+      { newUri: Uri.file(oldModPath), oldUri: Uri.file(newModPath) },
+    ]);
+    expect(nullEdits).toEqual([]);
+
+    const traceLinesBeforeVirtual = getMockState().outputChannels[0]?.lines.length ?? 0;
+    const virtualOnlyEdits = await fireWillRenameFiles([
+      { newUri: Uri.parse('untitled:Virtual-B'), oldUri: Uri.parse('untitled:Virtual-A') },
+    ]);
+    expect(virtualOnlyEdits).toEqual([]);
+    expect(getMockState().outputChannels[0]?.lines.length).toBe(traceLinesBeforeVirtual);
+  });
+
+  it('verifies live Stage-0 Phase 11.4a multi-target impl, ^label rename, and ranged : ReturnType break/restore', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const geomPath = path.join(workspaceDir, 'src', 'geom.cx');
+    const mainPath = path.join(workspaceDir, 'src', 'lib.cx');
+    const geomSource = [
+      '/# Geometry fixture for Phase 11.4a live LSP verification.',
+      '',
+      '@soa',
+      '@derive(Copy, Equatable, Debug)',
+      'pub struct Particle {',
+      '    pub pos_x: i32,',
+      '    pub pos_y: i32,',
+      '}',
+      '',
+      'pub fn make_particle(pos_x: i32, pos_y: i32, /): Particle => Particle { pos_x, pos_y };',
+      '',
+    ].join('\n');
+    const mainSource = [
+      '/# Root library exercising Phase 11.4a LSP surfaces.',
+      '',
+      'use ./geom.{Particle, make_particle};',
+      '',
+      'pub struct AlphaBox { pub val: i32 }',
+      'pub struct BetaBox { pub val: i32 }',
+      '',
+      'impl AlphaBox | BetaBox {',
+      '    pub fn shared_step(&self, delta: i32, /): i32 => self.val + delta;',
+      '}',
+      '',
+      'pub fn run_pipeline(items: &[i32], alpha: AlphaBox, beta: BetaBox, /): i32 {',
+      '    let pt: Particle = make_particle(1_i32, 2_i32);',
+      '    var total = pt.pos_x + alpha.shared_step(1_i32) + beta.shared_step(2_i32);',
+      '    let bonus: i32? = ^scan_loop for entry, idx in items {',
+      '        match entry {',
+      '            whole := candidate where candidate > (idx as i32) => {',
+      '                _ = whole;',
+      '                break ^scan_loop candidate;',
+      '            }',
+      '            _ => continue ^scan_loop,',
+      '        }',
+      '    };',
+      '    total +%= bonus orelse 0_i32;',
+      '    total',
+      '}',
+      '',
+    ].join('\n');
+    await writeFile(geomPath, geomSource, 'utf8');
+    await writeFile(mainPath, mainSource, 'utf8');
+
+    const geomUri = Uri.file(geomPath).toString();
+    const mainUri = Uri.file(mainPath).toString();
+    const session = await startLspClient({
+      binaryPath: getLiveBinaryPath(),
+      cwd: workspaceDir,
+      workspaceFolders: [{ name: 'lsp-verify', uri: Uri.file(workspaceDir).toString() }],
+    });
+    spawnedClients.push(session);
+
+    notifyTextDocument(session, 'didOpen', geomUri, {
+      languageId: 'corex',
+      text: geomSource,
+      version: 1,
+    });
+    notifyTextDocument(session, 'didOpen', mainUri, {
+      languageId: 'corex',
+      text: mainSource,
+      version: 1,
+    });
+
+    const cleanDiag = await requestTextDocument(
+      session,
+      'diagnostic',
+      mainUri,
+      {},
+      isDiagnosticReport
+    );
+    expect(cleanDiag).toMatchObject({ items: [], kind: 'full' });
+
+    // [1] Multi-target `impl AlphaBox | BetaBox` hover (`Self ∈ {AlphaBox, BetaBox}`) and 3-site deduplicated rename:
+    const selfPos = findAnchoredPosition(mainSource, '=> self.val + delta;', 'self');
+    const selfHover = await requestTextDocument(
+      session,
+      'hover',
+      mainUri,
+      { position: selfPos },
+      isHoverPayload
+    );
+    expect(JSON.stringify(selfHover)).toContain('Self ∈ {AlphaBox, BetaBox}');
+
+    const stepCallPos = findAnchoredPosition(mainSource, 'beta.shared_step(2_i32)', 'shared_step');
+    const stepRename = await requestTextDocument(
+      session,
+      'rename',
+      mainUri,
+      { newName: 'advance_val', position: stepCallPos },
+      isWorkspaceEditPayload
+    );
+    expect(extractFirstFileEdits(stepRename)).toHaveLength(3);
+
+    // [2] Symmetric `^scan_loop` prepareRename & 3-site rename (`^scan_loop for`, `break ^scan_loop`, `continue ^scan_loop`):
+    const caretRange = findSubstringRange(mainSource, '^scan_loop candidate');
+    const prepCaret = await requestTextDocument(
+      session,
+      'prepareRename',
+      mainUri,
+      { position: { character: caretRange.start.character, line: caretRange.start.line } },
+      isPrepareRenamePayload
+    );
+    expect(prepCaret).toMatchObject({ placeholder: 'scan_loop' });
+
+    const lblRename = await requestTextDocument(
+      session,
+      'rename',
+      mainUri,
+      {
+        newName: 'find_item',
+        position: { character: caretRange.start.character + 2, line: caretRange.start.line },
+      },
+      isWorkspaceEditPayload
+    );
+    expect(extractFirstFileEdits(lblRename)).toHaveLength(3);
+
+    // [3] Ranged `didChange` break-and-restore deleting `: i32` return type after `:`:
+    const retSpan = findSubstringRange(mainSource, '): i32 {');
+    const delRange = {
+      end: { character: retSpan.start.character + 6, line: retSpan.start.line },
+      start: { character: retSpan.start.character + 3, line: retSpan.start.line },
+    };
+    notifyTextDocument(session, 'didChange', mainUri, {
+      contentChanges: [{ range: delRange, text: '' }],
+      textDocument: { version: 2 },
+    });
+    const brokenPull = await requestTextDocument(
+      session,
+      'diagnostic',
+      mainUri,
+      {},
+      isDiagnosticReport
+    );
+    expect(brokenPull).toMatchObject({ kind: 'full' });
+    if (brokenPull?.kind === 'full') {
+      expect(brokenPull.items.length).toBeGreaterThan(0);
+    }
+
+    const liveHover = await requestTextDocument(
+      session,
+      'hover',
+      mainUri,
+      { position: selfPos },
+      isHoverPayload
+    );
+    expect(liveHover).not.toBeNull();
+
+    notifyTextDocument(session, 'didChange', mainUri, {
+      contentChanges: [{ range: { end: delRange.start, start: delRange.start }, text: 'i32' }],
+      textDocument: { version: 3 },
+    });
+    const restoredPull = await requestTextDocument(
+      session,
+      'diagnostic',
+      mainUri,
+      {},
+      isDiagnosticReport
+    );
+    expect(restoredPull).toMatchObject({ items: [], kind: 'full' });
+  }, 30_000);
+
+  it('verifies live Stage-0 Phase 11.4a : TypeHole, / VFS & ImportMap completions, and workspace/willRenameFiles', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const geomPath = path.join(workspaceDir, 'src', 'geom.cx');
+    const mainPath = path.join(workspaceDir, 'src', 'lib.cx');
+    const geomSource = 'pub struct UnimportedMatrix {\n    pub diag: i32,\n}\n';
+    const mainSource =
+      'use ./geom.UnimportedMatrix;\n\npub fn check(mat: UnimportedMatrix): i32 => mat.diag;\n';
+    await writeFile(geomPath, geomSource, 'utf8');
+    await writeFile(mainPath, mainSource, 'utf8');
+
+    const geomUri = Uri.file(geomPath).toString();
+    const mainUri = Uri.file(mainPath).toString();
+    const session = await startLspClient({
+      binaryPath: getLiveBinaryPath(),
+      cwd: workspaceDir,
+      workspaceFolders: [{ name: 'lsp-verify', uri: Uri.file(workspaceDir).toString() }],
+    });
+    spawnedClients.push(session);
+
+    expect(session.initializeResult.capabilities.completionProvider?.triggerCharacters).toEqual([
+      '.',
+      '@',
+      ':',
+      '/',
+      '^',
+    ]);
+
+    notifyTextDocument(session, 'didOpen', geomUri, {
+      languageId: 'corex',
+      text: geomSource,
+      version: 1,
+    });
+    notifyTextDocument(session, 'didOpen', mainUri, {
+      languageId: 'corex',
+      text: mainSource,
+      version: 1,
+    });
+
+    const probeUri = Uri.file(path.join(workspaceDir, 'src', 'probe.cx')).toString();
+    notifyTextDocument(session, 'didOpen', probeUri, {
+      languageId: 'corex',
+      text: 'use cx/\npub fn make_mat(): UnimportedM {\n}\n',
+      version: 1,
+    });
+    const slashComp = await session.request('textDocument/completion', {
+      position: { character: 7, line: 0 },
+      textDocument: { uri: probeUri },
+    });
+    expect(JSON.stringify(slashComp)).toContain('"label":"fs"');
+
+    const holeComp = await session.request('textDocument/completion', {
+      position: { character: 30, line: 1 },
+      textDocument: { uri: probeUri },
+    });
+    const holeJson = JSON.stringify(holeComp);
+    expect(holeJson).toContain('"label":"UnimportedMatrix"');
+    expect(holeJson).toContain('use ./geom.UnimportedMatrix;');
+    notifyTextDocument(session, 'didClose', probeUri, {});
+
+    const movedGeomUri = Uri.file(path.join(workspaceDir, 'src', 'math', 'geom2d.cx')).toString();
+    const fileMoveEdit = await session.request('workspace/willRenameFiles', {
+      files: [{ newUri: movedGeomUri, oldUri: geomUri }],
+    });
+    expect(JSON.stringify(fileMoveEdit)).toContain('"newText":"./math/geom2d"');
+  }, 30_000);
 });

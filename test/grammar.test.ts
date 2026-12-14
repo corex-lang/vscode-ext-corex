@@ -3,9 +3,9 @@
  *
  * Loads live `vscode-oniguruma` (`onig.wasm`) and `vscode-textmate` grammars for `source.corex`
  * and `markdown.corex.codeblock`, verifying all 3 scope invariants across `../corex/core/` modules,
- * `../corex/docs/COMPARISONS.md` showcases, and the complete `DR-22` / `DR-24` / `DR-25` taxonomy.
+ * `../corex/docs/COMPARISONS.md` showcases, and the complete `DR-22`–`DR-32` (`Phase 11.4a`) taxonomy.
  *
- * Enforces `< 50 ms` non-backtracking execution across 4000-character adversarial inputs.
+ * Enforces non-backtracking `O(n)` execution across `4,000`- and `50,000`-character adversarial inputs.
  */
 
 import { readdir, readFile } from 'node:fs/promises';
@@ -118,7 +118,7 @@ const ALLOWED_LEAF_PREFIXES: ReadonlySet<string> = new Set<string>([
   'variable',
 ]);
 
-/** Canonical 50 reserved CoreX keywords (`TokenKind` `0..49` in `stage0/src/syntax_arenas.zig`). */
+/** Canonical 49 reserved CoreX keywords (`mod` retired in `Phase 11.4a` `DR-30`). */
 const RESERVED_KEYWORDS = [
   'Self',
   'and',
@@ -147,7 +147,6 @@ const RESERVED_KEYWORDS = [
   'let',
   'loop',
   'match',
-  'mod',
   'mut',
   'not',
   'or',
@@ -475,9 +474,9 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
     }
   }, 30_000);
 
-  it('enforces all 3 strict scope invariants across all >= 20 real ../corex/stdlib/cx/**/*.cx modules (including STD-03 and STD-04)', async () => {
+  it('enforces all 3 strict scope invariants across all >= 39 real ../corex/stdlib/cx/**/*.cx modules (including STD-03 and STD-04)', async () => {
     const cxFilePaths = await collectCxFiles(path.resolve(COREX_ROOT, 'stdlib', 'cx'));
-    expect(cxFilePaths.length).toBeGreaterThanOrEqual(20);
+    expect(cxFilePaths.length).toBeGreaterThanOrEqual(39);
 
     const fileBasenames = new Set<string>();
     const grammar = getCorexGrammar();
@@ -524,7 +523,7 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
       '',
       '```cx',
       '@no_alloc',
-      'pub fn square(val: i32) -> i32 {',
+      'pub fn square(val: i32): i32 {',
       '    return val * val;',
       '}',
       '```',
@@ -562,25 +561,24 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
 // --------- Keywords, Primitives, Contextual & Groups ----------
 
 describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type Groups', () => {
-  it('tokenizes all 50 reserved keywords with exact lexical scopes and rejects identifier prefixes', () => {
-    expect(RESERVED_KEYWORDS).toHaveLength(50);
+  it('tokenizes all 49 reserved keywords with exact lexical scopes, flags retired mod, and rejects identifier prefixes', () => {
+    expect(RESERVED_KEYWORDS).toHaveLength(49);
 
     const allKeywordsSnippet = [
-      'pub mod demo;',
-      'use core.mem as mem_alias;',
+      'use core/mem as mem_alias;',
       'pub struct Boxed { pub val: u32 }',
       'pub enum Choice { Alpha, Beta }',
       'pub union Words { pub raw_u32: u32 }',
       'pub bit_field Flags: u8 { pub bit0: u8 | 1 }',
-      'pub trait Runnable { fn step(&self) -> Self; }',
+      'pub trait Runnable { fn step(&self): Self; }',
       'pub type Alias = u32;',
       'pub const MAX_CAP: usize = 8;',
       'impl Runnable for Boxed where u32: Copy {',
-      '    pub subscript(idx: usize) -> u32 { let { yield self.val; } }',
-      '    fn step(&self) -> Self { return Boxed { val: self.val }; }',
+      '    pub subscript(idx: usize): u32 { let { yield self.val; } }',
+      '    fn step(&self): Self { return Boxed { val: self.val }; }',
       '}',
       'extern "C" { fn c_hook(ptr: *mut u8); }',
-      'pub async fn exercise(own item: Boxed, slice_ref: &mut [u32]) -> u32!u8 {',
+      'pub async fn exercise(own item: Boxed, slice_ref: &mut [u32]): u32!u8 {',
       '    let flag = true and not false or (1 is i32);',
       '    var acc: u32 = comptime { 0 };',
       '    defer { _ = flag; }',
@@ -606,7 +604,7 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
     ].join('\n');
 
     const tokens = tokenizeNonWhitespace(getCorexGrammar(), allKeywordsSnippet);
-    assertStrictCorexScopeInvariants('all-50-keywords', tokens);
+    assertStrictCorexScopeInvariants('all-49-keywords', tokens);
 
     const matchedSet = new Set<string>();
     for (const token of tokens) {
@@ -621,13 +619,18 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
       ).toBe(false);
     }
 
+    const retiredModTokens = tokenizeNonWhitespace(getCorexGrammar(), 'pub mod legacy_decl;');
+    expect(findToken(retiredModTokens, 'mod').leafScope).toBe('invalid.illegal.retired-mod.corex');
+
     const negTokens = tokenizeNonWhitespace(
       getCorexGrammar(),
-      'let null = 0; let fn_name = 1; let own_value = 2; let u8_slice = 3; let true_flag = null + fn_name;'
+      'let null = 0; let mod_name = 4; let fn_name = 1; let own_value = 2; let u8_slice = 3; let true_flag = null + fn_name + mod_name;'
     );
     assertStrictCorexScopeInvariants('negative-identifier-prefixes', negTokens);
     expect(findToken(negTokens, 'null', 0).leafScope).toBe('variable.other.readwrite.corex');
     expect(findToken(negTokens, 'null', 1).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(negTokens, 'mod_name', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(negTokens, 'mod_name', 1).leafScope).toBe('variable.other.readwrite.corex');
     expect(findToken(negTokens, 'fn_name', 0).leafScope).toBe('variable.other.readwrite.corex');
     expect(findToken(negTokens, 'own_value', 0).leafScope).toBe('variable.other.readwrite.corex');
     expect(findToken(negTokens, 'u8_slice', 0).leafScope).toBe('variable.other.readwrite.corex');
@@ -643,7 +646,7 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
       primLines.push(`type P${i} = *${PRIMITIVE_TYPES[i]};`);
     }
     for (let i = 0; i < CONSTRAINED_TYPE_GROUPS.length; i += 1) {
-      primLines.push(`fn g${i}[T: ${CONSTRAINED_TYPE_GROUPS[i]}](val: T) -> T { return val; }`);
+      primLines.push(`fn g${i}[T: ${CONSTRAINED_TYPE_GROUPS[i]}](val: T): T { return val; }`);
     }
 
     const tokens = tokenizeNonWhitespace(getCorexGrammar(), primLines.join('\n'));
@@ -671,7 +674,7 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
       '    _ = (num, view, raw_ptr, raw_mut_ptr);',
       '}',
       'impl Ring {',
-      '    pub subscript(idx: usize) -> u32 {',
+      '    pub subscript(idx: usize): u32 {',
       '        inout { yield &mut self.buf[idx]; }',
       '    }',
       '}',
@@ -698,7 +701,7 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
     expect(findToken(posTokens, 'bench').leafScope).toBe('keyword.declaration.test.corex');
 
     const negativeIdentifiers = [
-      'fn pkg(out: u32) -> u32 {',
+      'fn pkg(out: u32): u32 {',
       '    let test = 1;',
       '    let bench = 2;',
       '    let raw = 3;',
@@ -739,7 +742,7 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
 
 // --- Nominal Types, Annotations, Headers & Nested Comments ----
 
-describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels, and comments', () => {
+describe('Types vs variants vs constants, @attributes, @soa, frontmatter, ^labels, and comments', () => {
   it('distinguishes Self, PascalCase types, enum variants, and SCREAMING_SNAKE_CASE constants', () => {
     const casingSnippet = [
       'const GLOBAL_MASK: u32 = 0xFF00_u32;',
@@ -750,7 +753,7 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
       '    Reset = 255,',
       '}',
       'impl PacketKind {',
-      '    pub fn default_kind() -> Self {',
+      '    pub fn default_kind(): Self {',
       '        let mask = GLOBAL_MASK;',
       '        _ = mask;',
       '        let explicit = PacketKind.Ping;',
@@ -781,7 +784,7 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
     expect(findToken(tokens, 'Reset', 1).leafScope).toBe('variable.other.enummember.corex');
   });
 
-  it('scopes @repr/@link, @size_of, #soa, shebang + TOML frontmatter, labels, and DR-24 /# & /| docstrings', () => {
+  it('scopes @repr/@link, @size_of, @soa, shebang + TOML frontmatter, ^labels, and DR-24/DR-29 /# & /| docstrings', () => {
     const scriptWithHeader = [
       '#!/usr/bin/env corex',
       '---',
@@ -794,19 +797,20 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
       'limit = +inf',
       '---',
       '/| Computes stride across aligned SoA particle buffers.',
+      '/| => Total byte stride across the particle slice.',
       '@repr(C, align: .CacheLine, zero_pad: true)',
       '@link(name: "cx_particle", section: ".rodata")',
-      'pub struct Particle { pub mass: f32 }',
+      '@soa pub struct Particle { pub mass: f32 }',
       '@deprecated(since: "0.2.0", reason: "legacy")',
-      'pub fn compute(slice_soa: #soa &[Particle], raw_c: *c_void) -> usize {',
+      'pub fn compute(slice_soa: &@soa [Particle], raw_c: *c_void): usize {',
       '    let c_float = 1.0_f32;',
       '    let c_size_t = 0_usize;',
       '    _ = (raw_c, c_float, c_size_t);',
       '    errdefer |err| { _ = err; }',
       '    let stride = @size_of[usize]() + @align_of[Particle]();',
-      '    fsm: match State.Idle {',
-      '        .Idle => continue :fsm .Done,',
-      '        .Done => break:fsm stride,',
+      '    ^fsm match State.Idle {',
+      '        .Idle => continue ^fsm .Done,',
+      '        .Done => break ^fsm stride,',
       '    }',
       '}',
     ].join('\n');
@@ -827,6 +831,9 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
       'constant.other.datetime.toml.corex'
     );
     expect(findToken(tokens, '+inf').leafScope).toBe('constant.numeric.toml.corex');
+    expect(findToken(tokens, '=>', 0).leafScope).toBe(
+      'keyword.operator.documentation.return.corex'
+    );
     expect(findToken(tokens, 'c_void').leafScope).toBe('support.type.builtin.ffi.corex');
     expect(findToken(tokens, 'c_float', 0).leafScope).toBe('variable.other.readwrite.corex');
     expect(findToken(tokens, 'c_size_t', 0).leafScope).toBe('variable.other.readwrite.corex');
@@ -846,11 +853,17 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
     expect(findToken(tokens, 'size_of').leafScope).toBe('storage.type.annotation.corex');
     expect(findToken(tokens, 'align_of').leafScope).toBe('storage.type.annotation.corex');
 
-    expect(findToken(tokens, '#', 1).leafScope).toBe('punctuation.definition.directive.corex');
-    expect(findToken(tokens, 'soa').leafScope).toBe('storage.modifier.soa.corex');
+    expect(findToken(tokens, 'soa', 0).leafScope).toBe('storage.modifier.soa.corex');
+    expect(hasScopeMatching(findToken(tokens, 'soa', 0), 'storage.type.annotation.corex')).toBe(
+      true
+    );
+    expect(findToken(tokens, 'soa', 1).leafScope).toBe('storage.modifier.soa.corex');
 
+    expect(findToken(tokens, '^', 0).leafScope).toBe('punctuation.definition.label.corex');
     expect(findToken(tokens, 'fsm', 0).leafScope).toBe('entity.name.label.corex');
+    expect(findToken(tokens, '^', 1).leafScope).toBe('punctuation.definition.label.corex');
     expect(findToken(tokens, 'fsm', 1).leafScope).toBe('entity.name.label.corex');
+    expect(findToken(tokens, '^', 2).leafScope).toBe('punctuation.definition.label.corex');
     expect(findToken(tokens, 'fsm', 2).leafScope).toBe('entity.name.label.corex');
 
     expect(findToken(tokens, 'pub', 0).leafScope).toBe('storage.modifier.corex');
@@ -863,7 +876,7 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
       'name = "once-only"',
       '---',
       '---',
-      'pub fn main() -> i32 { return 0; }',
+      'pub fn main(): i32 { return 0; }',
     ].join('\n');
     const onceTokens = tokenizeNonWhitespace(getCorexGrammar(), nonReenteringShebang);
     expect(findToken(onceTokens, 'main').leafScope).toBe('entity.name.function.corex');
@@ -876,7 +889,7 @@ describe('Types vs variants vs constants, @attributes, #soa, frontmatter, labels
       '[package]',
       'name = "script-only"',
       '---',
-      'pub fn main() -> i32 { return 0; }',
+      'pub fn main(): i32 { return 0; }',
     ].join('\n');
     const bareTokens = tokenizeNonWhitespace(getCorexGrammar(), bareFrontmatter);
     assertStrictCorexScopeInvariants('bare-frontmatter', bareTokens);
@@ -1352,7 +1365,7 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
   it('tokenizes single-line and multi-line @expect and @allow attributes without splitting keyword slugs', () => {
     const attrSnippet = [
       '@expect(collapsible-if, manual-orelse-or-try, W0203, reason: "matrix loop")',
-      'pub fn single_line_expect(val: i32) -> i32 {',
+      'pub fn single_line_expect(val: i32): i32 {',
       '    return val;',
       '}',
       '@expect(',
@@ -1363,7 +1376,7 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       '    W0002,',
       '    reason: "multiline matrix loop",',
       ')',
-      'pub fn multi_line_expect(val: i32) -> i32 {',
+      'pub fn multi_line_expect(val: i32): i32 {',
       '    return val;',
       '}',
       '@allow(non-canonical-case, reason: "C FFI binding")',
@@ -1435,8 +1448,8 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
     }
   });
 
-  it('tokenizes all 44 canonical DR-25 lint slugs and W0xxx warning codes cleanly', () => {
-    const all44Rules = [
+  it('tokenizes all 49 canonical Phase 11.4a lint slugs and W0xxx warning codes cleanly', () => {
+    const all49Rules = [
       ['W0002', 'unused-suppression'],
       ['W0003', 'missing-suppression-reason'],
       ['W0004', 'prefer-expect-over-allow'],
@@ -1459,6 +1472,11 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       ['W0208', 'redundant-literal-type'],
       ['W0209', 'needless-trailing-return'],
       ['W0210', 'manual-assign-or-swap'],
+      ['W0211', 'unit-expression-body'],
+      ['W0216', 'noncanonical-import-locality'],
+      ['W0217', 'intra-package-barrel-import'],
+      ['W0220', 'exclusive-char-range-pattern'],
+      ['W0221', 'multiline-or-pattern-guard'],
       ['W0308', 'unused-region-alloc'],
       ['W0329', 'vacated-projection-abort'],
       ['W0330', 'ambient-dead-capability'],
@@ -1483,17 +1501,17 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       ['W0501', 'inlining-budget-exceeded'],
     ] as const;
 
-    expect(all44Rules).toHaveLength(44);
+    expect(all49Rules).toHaveLength(49);
     const catalogLines: string[] = [];
-    for (const [code, slug] of all44Rules) {
+    for (const [code, slug] of all49Rules) {
       catalogLines.push(`@expect(${code}, ${slug}, reason: "catalog parity")`);
     }
     catalogLines.push('pub fn catalog_anchor() {}');
 
     const tokens = tokenizeNonWhitespace(getCorexGrammar(), catalogLines.join('\n'));
-    assertStrictCorexScopeInvariants('dr25-all-44-rules', tokens);
+    assertStrictCorexScopeInvariants('phase114a-all-49-rules', tokens);
 
-    for (const [code, slug] of all44Rules) {
+    for (const [code, slug] of all49Rules) {
       expect(findToken(tokens, code).leafScope).toBe('constant.other.lint-code.corex');
       expect(findToken(tokens, slug).leafScope).toBe('support.constant.lint-rule.corex');
     }
@@ -1741,7 +1759,7 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
 
     const selfTokens = tokenizeNonWhitespace(
       getCorexGrammar(),
-      'impl File {\n    pub fn take(own self) -> i32 { self.fd }\n    fn by_ref(&mut self, self_like: i32) {}\n}\n'
+      'impl File {\n    pub fn take(own self): i32 { self.fd }\n    fn by_ref(&mut self, self_like: i32) {}\n}\n'
     );
     assertStrictCorexScopeInvariants('self-language-scopes', selfTokens);
     expect(findToken(selfTokens, 'self', 0).leafScope).toBe('variable.language.self.corex');
@@ -1752,13 +1770,15 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     const useModTokens = tokenizeNonWhitespace(
       getCorexGrammar(),
       [
-        'pub mod async;',
-        'use cx.str.{String};',
-        'use cx.async.{TaskGroup, TaskHandle};',
-        'use cx.{async, crypto, http, net, sync};',
+        'use cx/str.{String};',
+        'use cx/async as async_rt.{TaskGroup, TaskHandle};',
+        'use cx/crypto;',
+        'use cx/http;',
+        'use cx/net;',
+        'use cx/sync;',
         '@std_cap_boundary(emits: [entropy, blocking_sync, net, fs], clears: [ffi, unsafe_op, may_panic])',
         '@no_block @not_send @not_sync @secret @linear',
-        'pub async fn probe_std03(a_lock: &async.Mutex, s_lock: &sync.Mutex, vec_in: Simd[u32, 4]) -> Simd[u32, 4] {',
+        'pub async fn probe_std03(a_lock: &async.Mutex, s_lock: &sync.Mutex, vec_in: Simd[u32, 4]): Simd[u32, 4] {',
         '    let seed = @ctx_next_rng_seed();',
         '    _ = seed;',
         '    let rotated = @simd_rotl(@simd_rotr(@simd_shuffle(vec_in, [1, 2, 3, 0]), 7_u32), 3_u32);',
@@ -1770,9 +1790,9 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
       ].join('\n')
     );
     assertStrictCorexScopeInvariants('iss007-and-std03-modules-intrinsics', useModTokens);
-    expect(findToken(useModTokens, 'async', 0).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(useModTokens, 'str').leafScope).toBe('entity.name.namespace.corex');
-    expect(findToken(useModTokens, 'async', 1).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(useModTokens, 'async', 0).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(useModTokens, 'async_rt').leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(useModTokens, 'TaskGroup').leafScope).toBe('support.type.prelude.corex');
     expect(findToken(useModTokens, 'TaskHandle').leafScope).toBe('support.type.prelude.corex');
     expect(findToken(useModTokens, 'std_cap_boundary').leafScope).toBe(
@@ -1785,8 +1805,8 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     expect(findToken(useModTokens, 'not_sync').leafScope).toBe('storage.type.annotation.corex');
     expect(findToken(useModTokens, 'secret').leafScope).toBe('storage.type.annotation.corex');
     expect(findToken(useModTokens, 'linear').leafScope).toBe('storage.type.annotation.corex');
-    expect(findToken(useModTokens, 'async', 3).leafScope).toBe('keyword.control.async.corex');
-    expect(findToken(useModTokens, 'async', 4).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(useModTokens, 'async', 1).leafScope).toBe('keyword.control.async.corex');
+    expect(findToken(useModTokens, 'async', 2).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(useModTokens, 'sync', 1).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(useModTokens, 'ctx_next_rng_seed').leafScope).toBe(
       'storage.type.annotation.corex'
@@ -1809,10 +1829,11 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
       'released_at = 2026-11-20 11:52Z',
       'window_start = 07:32',
       '---',
-      'pub mod test;',
-      'pub mod bench;',
-      'use cx.{bench, cli, serde, test};',
-      'use cx.meta.{FieldInfo, MetaId, TypeInfo, VariantInfo};',
+      'use cx/bench;',
+      'use cx/cli;',
+      'use cx/serde;',
+      'use cx/test;',
+      'use cx/meta.{FieldInfo, MetaId, TypeInfo, VariantInfo};',
       '@cli_command(name: "corex-demo", version: "0.0.1", about: "STD-04 fixture")',
       '@serde(rename_all: .KebabCase, deny_unknown_fields: true)',
       '@derive(Copy, Equatable, Clone, Debug, Default, Serialize, Deserialize, Arbitrary)',
@@ -1829,7 +1850,7 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
       '    Check(DemoArgs),',
       '}',
       '@no_fuzz_instrument',
-      'pub fn inspect_meta(meta_id: MetaId, info: TypeInfo, field: FieldInfo, variant: VariantInfo) -> *mut opaque {',
+      'pub fn inspect_meta(meta_id: MetaId, info: TypeInfo, field: FieldInfo, variant: VariantInfo): *mut opaque {',
       '    let resolved = @type_info_id(meta_id);',
       '    let rng_seed = @ctx_next_rng_seed();',
       '    let kept = @black_box[u64](rng_seed);',
@@ -1878,9 +1899,9 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     );
     expect(findToken(tokens, '07:32').leafScope).toBe('constant.other.datetime.toml.corex');
 
-    // Module declarations (`pub mod test;`, `pub mod bench;`):
-    expect(findToken(tokens, 'test', 0).leafScope).toBe('entity.name.namespace.corex');
+    // `use cx/{bench,cli,serde,test};` module segments:
     expect(findToken(tokens, 'bench', 0).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'test', 0).leafScope).toBe('entity.name.namespace.corex');
 
     // Attributes (`@cli_command`, `@cli_subcommand`, `@arg`, `@flag`, `@serde`, `@test`, `@bench`, `@no_fuzz_instrument`):
     const attrOccurrences: readonly (readonly [string, number])[] = [
@@ -1892,8 +1913,8 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
       ['serde', 2],
       ['derive', 0],
       ['no_fuzz_instrument', 0],
-      ['test', 2],
-      ['bench', 3],
+      ['test', 1],
+      ['bench', 2],
     ];
     for (const [attrName, occ] of attrOccurrences) {
       expect(findToken(tokens, attrName, occ).leafScope).toBe('storage.type.annotation.corex');
@@ -1937,21 +1958,21 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     expect(findToken(tokens, 'toml', 0).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(tokens, 'toml', 1).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(tokens, 'TomlEditor').leafScope).toBe('entity.name.type.corex');
-    expect(findToken(tokens, 'bench', 2).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'bench', 1).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(tokens, 'compute_mad_stats').leafScope).toBe(
       'entity.name.function.member.corex'
     );
 
     // `test "…"`, `test "…" (inp: DemoArgs)`, `async test "…"`, and `bench "…" (bencher: &mut Bencher)`:
+    expect(findToken(tokens, 'test', 2).leafScope).toBe('keyword.declaration.test.corex');
     expect(findToken(tokens, 'test', 3).leafScope).toBe('keyword.declaration.test.corex');
-    expect(findToken(tokens, 'test', 4).leafScope).toBe('keyword.declaration.test.corex');
     expect(findToken(tokens, 'inp', 0).leafScope).toBe('variable.parameter.corex');
     expect(findToken(tokens, 'async').leafScope).toBe('keyword.control.async.corex');
-    expect(findToken(tokens, 'test', 5).leafScope).toBe('keyword.declaration.test.corex');
-    expect(findToken(tokens, 'test', 6).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'test', 4).leafScope).toBe('keyword.declaration.test.corex');
+    expect(findToken(tokens, 'test', 5).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(tokens, 'sim', 0).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(tokens, 'run_with_seed').leafScope).toBe('entity.name.function.member.corex');
-    expect(findToken(tokens, 'bench', 4).leafScope).toBe('keyword.declaration.test.corex');
+    expect(findToken(tokens, 'bench', 3).leafScope).toBe('keyword.declaration.test.corex');
     expect(findToken(tokens, 'bencher', 0).leafScope).toBe('variable.parameter.corex');
 
     // Negative check: local bindings named `cli_command` / `black_box_local` stay variables:
@@ -1959,5 +1980,266 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     expect(findToken(tokens, 'black_box_local', 0).leafScope).toBe(
       'variable.other.readwrite.corex'
     );
+  });
+});
+
+// ----- Phase 11.4a Surface Parity & 50,000-Char O(n) Stress -----
+
+describe('Phase 11.4a surface grammar (DR-26, DR-29, DR-30, DR-31 @soa, DR-32) and 50K-char O(n) stress', () => {
+  it('flags retired mod, ->, |>, #soa, pattern @, *, {self}, super., and /| -> as invalid.*', () => {
+    const grammar = getCorexGrammar();
+
+    const retiredCases: readonly (readonly [string, string, string])[] = [
+      ['pub mod legacy_mod;', 'mod', 'invalid.illegal.retired-mod.corex'],
+      ['fn old_ret() -> u32 { return 0; }', '->', 'invalid.illegal.retired-arrow.corex'],
+      ['let piped = val |> transform;', '|>', 'invalid.illegal.retired-operator.corex'],
+      ['#soa struct LegacySoa { pub x: f32 }', '#soa', 'invalid.illegal.retired-directive.corex'],
+      [
+        'match opt { bound @ .Some(x) => x, .None => 0 }',
+        '@',
+        'invalid.illegal.retired-at-pattern.corex',
+      ],
+      ['use cx/fs.*;', '.*', 'invalid.illegal.glob-import.corex'],
+      ['use cx/fs.{*};', '{*}', 'invalid.illegal.glob-import.corex'],
+      ['use cx/fs.{self, File};', 'self', 'invalid.illegal.retired-self-import.corex'],
+      ['use super.helper;', 'super', 'invalid.illegal.retired-super-import.corex'],
+      ['let val = super.helper;', 'super', 'invalid.illegal.retired-super-import.corex'],
+      [
+        '/| -> legacy return docstring\npub fn f(): u32 => 1;',
+        '->',
+        'invalid.deprecated.documentation.retired-arrow.corex',
+      ],
+    ];
+
+    for (const [snippet, lexeme, expectedScope] of retiredCases) {
+      const tokens = tokenizeNonWhitespace(grammar, snippet);
+      expect(findToken(tokens, lexeme).leafScope).toBe(expectedScope);
+    }
+
+    // Verify `->` inside non-cx docstring diagram fences (` ```text `) does NOT trigger `invalid.*`:
+    const diagramDocTokens = tokenizeNonWhitespace(
+      grammar,
+      ['/|\t```text', '/|\t-> state transition diagram', '/|\t```', 'pub fn diagram_ok() {}'].join(
+        '\n'
+      )
+    );
+    assertStrictCorexScopeInvariants('non-cx-doc-fence-arrow-immunity', diagramDocTokens);
+  });
+
+  it('scopes Phase 11.4a dual-axis use, : ReturnType, => fn, @soa, ^label, := sub-patterns, where, captures, and +%=..*|= cleanly', async () => {
+    const rawConfig = JSON.parse(
+      await readFile(LANGUAGE_CONFIG_PATH, 'utf8')
+    ) as LanguageConfigurationSchema;
+    expect(rawConfig.wordPattern).toBe('[@^]?[A-Za-z_][A-Za-z0-9_]*');
+    const wordRx = new RegExp(`^(?:${rawConfig.wordPattern ?? ''})$`);
+    expect(wordRx.test('@soa')).toBe(true);
+    expect(wordRx.test('^find')).toBe(true);
+    expect(wordRx.test('normal_ident_1')).toBe(true);
+
+    const phase114aSnippet = [
+      '@cfg(target.os == .Linux);',
+      'use cx/fs as fs.{BufReader as Reader, File, MAX_PATH};',
+      'use ../ir.MirBody;',
+      'use ./helper;',
+      'use pkg/http.{Request, StatusCode.{NotFound, Ok as HttpOk}};',
+      'use core/ops.Drop as _;',
+      'use "github.com/corex-lang/json@1.2.0/wire" as wire.{Value};',
+      '',
+      '@soa pub struct Particle { pub x: f32, pub y: f32 }',
+      '',
+      '/| Connects with retry default and returns an active handle.',
+      '/| => Active connection value.',
+      'pub fn increment(val: u32 = 3): u32 => val + 1;',
+      '',
+      'pub fn filter_soa[T, F: fn(&T): bool | |&T|: bool](',
+      '    buf: &mut @soa [Particle],',
+      '    vec_soa: @soa Vec[Particle],',
+      '    pred: F,',
+      '): *mut u8 {',
+      '    let is_pos = |x: u32|: bool => x > 0;',
+      '    let zero_thunk = ||: u32 => 0_u32;',
+      '    _ = (vec_soa, pred, is_pos, zero_thunk);',
+      '    var wrap_acc = 1_u32;',
+      '    wrap_acc +%= 2_u32;',
+      '    wrap_acc -%= 1_u32;',
+      '    wrap_acc *%= 3_u32;',
+      '    wrap_acc +|= 4_u32;',
+      '    wrap_acc -|= 1_u32;',
+      '    wrap_acc *|= 2_u32;',
+      '    let xor_mask = wrap_acc ^ 0xFF_u32;',
+      '    let recovered = try_op(xor_mask) catch |&err| 0_u32;',
+      '    let mut_rec = try_op(recovered) catch |var mut_err| { mut_err +%= 1_u32; mut_err };',
+      '    errdefer | fatal_err | { _ = fatal_err; }',
+      '    ^find for item in buf {',
+      '        match Packet.Data(mut_rec) {',
+      '            &packet_ref := .Data(n) where n > 0_u32 => break ^find,',
+      '            &mut mut_ref := .Data(n) => { _ = (packet_ref, mut_ref, n); continue ^find; },',
+      '            var owned_copy := .Empty => { _ = (item, owned_copy); },',
+      '        }',
+      '    }',
+      '    if slice_view is [head_el, ..&mid_slice, tail_el] {',
+      '        _ = (head_el, mid_slice, tail_el);',
+      '    }',
+      '    if mut_slice is [first_el, ..&mut rest_mut] {',
+      '        _ = (first_el, rest_mut);',
+      '    }',
+      '    let null_ptr: *mut u8 = .null;',
+      '    return null_ptr;',
+      '}',
+    ].join('\n');
+
+    const tokens = tokenizeNonWhitespace(getCorexGrammar(), phase114aSnippet);
+    assertStrictCorexScopeInvariants('phase114a-comprehensive-positive', tokens);
+
+    // Dual-axis `/` + `.` `use` scopes:
+    expect(findToken(tokens, 'use', 0).leafScope).toBe('keyword.control.import.corex');
+    expect(findToken(tokens, 'cx').leafScope).toBe('entity.name.namespace.corex');
+    expect(hasScopeMatching(findToken(tokens, 'cx'), 'support.module.corex')).toBe(true);
+    expect(findToken(tokens, '/', 0).leafScope).toBe('punctuation.separator.path.module.corex');
+    expect(findToken(tokens, 'as', 0).leafScope).toBe('keyword.control.import.as.corex');
+    expect(findToken(tokens, 'File').leafScope).toBe('entity.name.type.corex');
+    expect(hasScopeMatching(findToken(tokens, 'MAX_PATH'), 'constant.other.caps.corex')).toBe(true);
+    expect(findToken(tokens, '../').leafScope).toBe('keyword.operator.navigation.relative.corex');
+    expect(findToken(tokens, 'MirBody').leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, './').leafScope).toBe('keyword.operator.navigation.relative.corex');
+    expect(findToken(tokens, 'StatusCode').leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, 'NotFound').leafScope).toBe('variable.other.enummember.corex');
+    expect(findToken(tokens, 'HttpOk').leafScope).toBe('variable.other.enummember.corex');
+    expect(findToken(tokens, 'wire', 0).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'Value').leafScope).toBe('entity.name.type.corex');
+
+    // `/| =>`, `: ReturnType`, default parameter `= 3`, and `=>` expression body:
+    expect(findToken(tokens, '=>', 0).leafScope).toBe(
+      'keyword.operator.documentation.return.corex'
+    );
+    expect(findToken(tokens, 'increment').leafScope).toBe('entity.name.function.corex');
+    expect(findToken(tokens, 'val', 0).leafScope).toBe('variable.parameter.corex');
+    expect(findToken(tokens, ':', 2).leafScope).toBe('punctuation.separator.type.corex');
+    expect(findToken(tokens, ':', 3).leafScope).toBe('punctuation.separator.type.return.corex');
+    expect(findToken(tokens, '=>', 1).leafScope).toBe('keyword.operator.arrow.fat.corex');
+
+    // Callable union bound `[F: fn(&T): bool | |&T|: bool]` & return-typed closures:
+    expect(findToken(tokens, ':', 5).leafScope).toBe('punctuation.separator.type.return.corex');
+    expect(findToken(tokens, '|', 0).leafScope).toBe('keyword.operator.bitwise.corex');
+    expect(findToken(tokens, '|', 1).leafScope).toBe('keyword.operator.parameters.begin.corex');
+    expect(findToken(tokens, '|', 2).leafScope).toBe('keyword.operator.parameters.end.corex');
+    expect(findToken(tokens, ':', 6).leafScope).toBe('punctuation.separator.type.return.corex');
+    expect(findToken(tokens, ':', 10).leafScope).toBe('punctuation.separator.type.return.corex');
+    expect(findToken(tokens, ':', 12).leafScope).toBe('punctuation.separator.type.return.corex');
+    expect(findToken(tokens, '||').leafScope).toBe('keyword.operator.parameters.empty.corex');
+    expect(findToken(tokens, ':', 13).leafScope).toBe('punctuation.separator.type.return.corex');
+
+    // `@soa` across struct declaration, `&mut @soa [T]`, and `@soa Vec[T]`:
+    for (let occ = 0; occ < 3; occ += 1) {
+      expect(findToken(tokens, 'soa', occ).leafScope).toBe('storage.modifier.soa.corex');
+    }
+
+    // Wrapping & saturating compound assignments (`+%=`..`*|=`) + binary bitwise XOR (`^`):
+    for (const wrapOp of ['+%=', '-%=', '*%=']) {
+      expect(findToken(tokens, wrapOp, 0).leafScope).toBe(
+        'keyword.operator.assignment.compound.wrapping.corex'
+      );
+    }
+    for (const satOp of ['+|=', '-|=', '*|=']) {
+      expect(findToken(tokens, satOp).leafScope).toBe(
+        'keyword.operator.assignment.compound.saturating.corex'
+      );
+    }
+    expect(findToken(tokens, '^', 0).leafScope).toBe('keyword.operator.bitwise.corex');
+
+    // Error captures (`catch |&err|`, `catch |var mut_err|`, `errdefer | fatal_err |`):
+    expect(findToken(tokens, 'err').leafScope).toBe('variable.parameter.corex');
+    expect(findToken(tokens, 'mut_err', 0).leafScope).toBe('variable.parameter.corex');
+    expect(findToken(tokens, 'fatal_err', 0).leafScope).toBe('variable.parameter.corex');
+
+    // Symmetric `^find` label declaration and `break ^find` / `continue ^find` targets:
+    for (let occ = 0; occ < 3; occ += 1) {
+      expect(findToken(tokens, '^', occ + 1).leafScope).toBe('punctuation.definition.label.corex');
+      expect(findToken(tokens, 'find', occ).leafScope).toBe('entity.name.label.corex');
+    }
+
+    // Pattern sub-bindings (`&packet_ref :=`, `&mut mut_ref :=`, `var owned_copy :=`), `where`, `[h, ..&mid, t]`, `.null`:
+    expect(findToken(tokens, 'packet_ref', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, ':=', 0).leafScope).toBe('keyword.operator.assignment.walrus.corex');
+    expect(findToken(tokens, 'where').leafScope).toBe('keyword.control.guard.where.corex');
+    expect(findToken(tokens, 'mut_ref', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'owned_copy', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, '..', 0).leafScope).toBe('keyword.operator.range.corex');
+    expect(findToken(tokens, 'null').leafScope).toBe('constant.language.null-ptr.corex');
+
+    // Regression: `: (CallableType)`, `(CallableType)?` / `!E`, `|&u32|: bool`, `|c_int|: i32`, `|_|`, multi-target `impl`, `for in own`, braceless `defer`:
+    const callableAndImplSnippet = [
+      'pub struct ReactorHooks {',
+      '    pub submit_io: (extern "C" fn(*mut opaque, *c_void): i32)?,',
+      '    pub parse_cb: (|&u32, &mut str, c_int|: bool)!IoError,',
+      '}',
+      'impl Hash for u16 | u32 | i32 {',
+      '    pub fn hash[H: Hasher](&self, state: &mut H, /) { state.write(&@to_le_bytes(self.*)); }',
+      '}',
+      'impl Debug for |&u32|: bool | fn(u32): bool {',
+      '    pub fn fmt(&self, out: &mut FmtWriter, /): unit!FmtError { _ = out; .Ok(()) }',
+      '}',
+      'pub fn make_adder(base: u32, /): (own |u32|: u32) => own |x| x +% base;',
+      'pub fn cleanup_own(items: own Vec[u32], /) {',
+      '    var active = true;',
+      '    defer active = false;',
+      '    let ignore = |_| 0_u32;',
+      '    _ = (active, ignore);',
+      '    for elem in own items { _ = elem; }',
+      '}',
+    ].join('\n');
+    const regTokens = tokenizeNonWhitespace(getCorexGrammar(), callableAndImplSnippet);
+    assertStrictCorexScopeInvariants('phase114a-callable-impl-regression', regTokens);
+
+    // Return-position `(own |u32|: u32)` must NOT be wrapped in `meta.function.parameters.corex`:
+    const retOwnTok = findToken(regTokens, 'own', 0);
+    expect(retOwnTok.leafScope).toBe('storage.modifier.ownership.corex');
+    expect(hasScopeMatching(retOwnTok, 'meta.return-type.corex')).toBe(true);
+    expect(hasScopeMatching(retOwnTok, 'meta.function.parameters.corex')).toBe(false);
+
+    // `|&u32, &mut str, c_int|: bool` keeps primitive and FFI scalar types (not `variable.parameter.corex`):
+    expect(findToken(regTokens, 'u32', 0).leafScope).toBe('storage.type.primitive.corex');
+    expect(findToken(regTokens, 'str', 0).leafScope).toBe('storage.type.primitive.corex');
+    expect(findToken(regTokens, 'c_int', 0).leafScope).toBe('support.type.builtin.ffi.corex');
+
+    // `impl Debug for |&u32|: bool | fn(u32): bool` scopes closure pipes after `for` as parameter delimiters:
+    let implForPipeScope = '';
+    for (let i = 1; i < regTokens.length; i += 1) {
+      if (regTokens[i]?.lexeme === '|' && regTokens[i - 1]?.lexeme === 'for') {
+        implForPipeScope = regTokens[i]?.leafScope ?? '';
+        break;
+      }
+    }
+    expect(implForPipeScope).toBe('keyword.operator.parameters.begin.corex');
+
+    // Wildcard `|_|`, braceless `defer`, and `for elem in own items`:
+    expect(findToken(regTokens, '_', 1).leafScope).toBe('variable.language.self.corex');
+    expect(findToken(regTokens, 'defer').leafScope).toBe('keyword.control.corex');
+    expect(findToken(regTokens, 'own', 3).leafScope).toBe('storage.modifier.ownership.corex');
+  });
+
+  it('maintains O(n) linear-time non-backtracking execution across 50,000-character adversarial lines', () => {
+    const grammar = getCorexGrammar();
+    const adversarial50kLines = [
+      `use ${'pkg_sub/'.repeat(6500)}leaf_mod;`,
+      `use cx/fs as fs.{${'ItemName, '.repeat(5200)}unclosed`,
+      `pub fn stress_fn(${'arg: u32 = 1, '.repeat(3700)}tail: u32): u32 => 0;`,
+      `let cls = |x: ${'LongTypeSegment'.repeat(3400)}`,
+      `let xor_chain = ${'alpha ^ '.repeat(6500)}omega;`,
+      `if (&sub_pat: ${'LongTypeSegment '.repeat(3200)}unclosed`,
+      `match v { .Data(x) where ${'x > 0 and '.repeat(5200)}true => x }`,
+      `@expect(${'a-b-'.repeat(12_600)}c`,
+      `/| => ${'return_doc_segment '.repeat(2700)}`,
+      `let f_unclosed = f"{${'"'.repeat(50_050)}`,
+    ];
+
+    for (const line50k of adversarial50kLines) {
+      expect(line50k.length).toBeGreaterThanOrEqual(50_000);
+      const startTime = performance.now();
+      const result = grammar.tokenizeLine(line50k, INITIAL);
+      const elapsed = performance.now() - startTime;
+      expect(result.stoppedEarly).toBe(false);
+      expect(elapsed).toBeLessThan(500);
+    }
   });
 });

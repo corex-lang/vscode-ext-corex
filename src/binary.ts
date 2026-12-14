@@ -113,13 +113,13 @@ function stripOuterQuotes(rawValue: string): string {
  * Converts a nullable candidate hit into a `BinaryResolutionResult`.
  *
  * @param hit      Matched executable path, or falsy when missing.
- * @param miss     Optional explicit configured path that failed validation.
  * @param source   Discovery tier that produced `hit` (`'configured-path'` by default).
+ * @param miss     Optional explicit configured path that failed validation.
  */
 function finishProbe(
   hit: string | false | null,
-  miss?: string,
-  source: BinaryResolutionSource = SRC_CFG
+  source: BinaryResolutionSource = SRC_CFG,
+  miss?: string
 ): BinaryResolutionResult {
   return {
     binaryPath: hit || null,
@@ -145,8 +145,7 @@ function collectAncestorDirs(startDirs: readonly string[], isWindows = IS_HOST_W
         visited.add(key);
         dirs.push(current);
       }
-      const parent = pathDirname(current);
-      current = parent === current ? '' : parent;
+      current = pathDirname(current);
     }
   }
   return dirs;
@@ -175,7 +174,7 @@ export function findProjectToml(seedDirs: readonly string[]): string | undefined
 }
 
 /**
- * Returns `true` when `dirPath` is the CoreX compiler/stdlib repository root (`core/root.cx` + `stage0/` or `compiler/`).
+ * Returns `true` when `dirPath` is the CoreX compiler/stdlib repository root (`core/lib.cx` + `stage0/` or `compiler/`).
  *
  * @param dirPath      Candidate directory path to inspect.
  * @param statLookup   Optional stat function override for unit tests.
@@ -185,7 +184,7 @@ export function isCorexToolchainRoot(
   statLookup: (candidatePath: string) => BinaryFileStat | null = statHostPath
 ): boolean {
   return Boolean(
-    statLookup(pathJoin(dirPath, 'core/root.cx'))?.isFile() &&
+    statLookup(pathJoin(dirPath, 'core/lib.cx'))?.isFile() &&
     splitCsv('stage0,compiler').some((sub) => statLookup(pathJoin(dirPath, sub))?.isDirectory())
   );
 }
@@ -210,7 +209,7 @@ export function isInternalCoreEnabled(
       collectAncestorDirs(
         workspaceDirs[0]
           ? workspaceDirs
-          : openFilePaths.map((filePath) => filePath && pathDirname(resolvePath(filePath)))
+          : openFilePaths.map((filePath) => filePath && pathDirname(filePath))
       ).some((dirPath) => isCorexToolchainRoot(dirPath, statLookup)))
   );
 }
@@ -268,21 +267,21 @@ export function resolveCorexBinary(
     const workspaceRoot = workspaceDirs[0] ? resolvePath(workspaceDirs[0]) : '';
     const hasTilde = /^~(?:[\\/]|$)/.test(unquoted);
     if ((hasTilde && !homeDir) || (unquoted.includes(WORKSPACE_FOLDER_TOKEN) && !workspaceRoot)) {
-      return finishProbe(null, unquoted);
+      return finishProbe(null, SRC_CFG, unquoted);
     }
     const expanded = (hasTilde ? pathJoin(homeDir, unquoted.slice(2)) : unquoted).replaceAll(
       WORKSPACE_FOLDER_TOKEN,
       workspaceRoot
     );
     if (!/[\\/:]/.test(expanded)) {
-      return finishProbe(searchPath(expanded), expanded);
+      return finishProbe(searchPath(expanded), SRC_CFG, expanded);
     }
     const candidate =
       workspaceRoot || /^(?:[a-zA-Z]:[\\/]|\/|\\\\)/.test(expanded)
         ? resolvePath(workspaceRoot, expanded)
         : '';
     const fullPath = candidate && lacksWinExt(candidate) ? `${candidate}.exe` : candidate;
-    return finishProbe(isExecFile(fullPath) && fullPath, candidate || expanded);
+    return finishProbe(isExecFile(fullPath) && fullPath, SRC_CFG, candidate || expanded);
   }
 
   const unquoted = stripOuterQuotes(configuredPath);
@@ -301,11 +300,11 @@ export function resolveCorexBinary(
       for (const subDir of rootDir ? subDirs : []) {
         const candidate = resolvePath(rootDir, prefix, subDir, binaryName);
         if (isExecFile(candidate)) {
-          return finishProbe(candidate, undefined, source);
+          return finishProbe(candidate, source);
         }
       }
     }
   }
 
-  return finishProbe(searchPath(COREX_ID), undefined, 'path');
+  return finishProbe(searchPath(COREX_ID), 'path');
 }

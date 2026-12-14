@@ -192,6 +192,7 @@
         { "include": "#declarations" },
         { "include": "#labels" },
         { "include": "#contextual-keywords" },
+        { "include": "#error-captures" },
         { "include": "#closure-params" },
         { "include": "#root-module-chain" },
         { "include": "#keywords" },
@@ -205,20 +206,28 @@
       ]
     },
     "root-module-chain": {
-      "comment": "Root module path chain: cx.*, core.*, pkg.*, super.*",
-      "begin": "(?<!\\.)\\b(?:(cx|core|pkg)|(super))\\b(?=\\.)",
-      "beginCaptures": {
-        "1": { "name": "support.module.corex entity.name.namespace.corex" },
-        "2": { "name": "storage.modifier.visibility.scope.corex" }
-      },
-      "end": "(?!\\.[a-z_][a-z0-9_]*\\.)|(?=$)",
       "patterns": [
         {
-          "match": "(\\.)([a-z_][a-z0-9_]*)(?=\\.)",
-          "captures": {
-            "1": { "name": "punctuation.accessor.dot.corex" },
-            "2": { "name": "entity.name.namespace.corex" }
-          }
+          "comment": "Retired super.path qualifier (DR-30 E0254)",
+          "name": "invalid.illegal.retired-super-import.corex",
+          "match": "(?<!\\.)\\bsuper\\b(?=\\.)"
+        },
+        {
+          "comment": "Root module path chain: cx.*, core.*, pkg.*",
+          "begin": "(?<!\\.)\\b(cx|core|pkg)\\b(?=\\.)",
+          "beginCaptures": {
+            "1": { "name": "support.module.corex entity.name.namespace.corex" }
+          },
+          "end": "(?!\\.[a-z_][a-z0-9_]*\\.)|(?=$)",
+          "patterns": [
+            {
+              "match": "(\\.)([a-z_][a-z0-9_]*)(?=\\.)",
+              "captures": {
+                "1": { "name": "punctuation.accessor.dot.corex" },
+                "2": { "name": "entity.name.namespace.corex" }
+              }
+            }
+          ]
         }
       ]
     },
@@ -314,14 +323,7 @@
               "name": "keyword.other.directive.corex",
               "match": "(?<![A-Za-z0-9_-])(?:file-expect|file-allow|file-off|expect|allow|off|on)(?![A-Za-z0-9_-])"
             },
-            {
-              "name": "constant.other.lint-code.corex",
-              "match": "(?<![A-Za-z0-9_-])W0[0-9]{3}(?![A-Za-z0-9_-])"
-            },
-            {
-              "name": "support.constant.lint-rule.corex",
-              "match": "\\b[a-z][a-z0-9]*+(?:-[a-z0-9]++)++\\b"
-            },
+            { "include": "#lint-rule-selectors" },
             {
               "name": "punctuation.section.parens.begin.corex",
               "match": "\\("
@@ -333,10 +335,6 @@
             {
               "name": "punctuation.separator.comma.corex",
               "match": ","
-            },
-            {
-              "name": "support.constant.lint-rule.corex",
-              "match": "\\b[a-z][a-z0-9]*\\b"
             },
             {
               "name": "comment.line.double-slash.directive.corex",
@@ -384,7 +382,7 @@
           "whileCaptures": {
             "1": { "name": "punctuation.definition.comment.documentation.corex" }
           },
-          "patterns": [{ "include": "#doc-markdown" }]
+          "patterns": [{ "include": "#item-doc-markdown" }]
         },
         {
           "name": "comment.line.documentation.corex",
@@ -511,7 +509,7 @@
         }
       ]
     },
-    "doc-markdown": {
+    "doc-fenced-blocks": {
       "patterns": [
         {
           "name": "markup.raw.block.markdown.corex",
@@ -536,12 +534,34 @@
           "patterns": [{ "include": "#core-rules" }]
         },
         {
+          "name": "comment.raw.markdown.corex",
+          "begin": "\\G[ \\t]*(```+)(?![ \\t]*(?:cx|corex)\\b)([A-Za-z0-9_.+-]*)[ \\t]*$",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.comment.corex" },
+            "2": { "name": "comment.raw.markdown.corex" }
+          },
+          "while": "\\G(?![ \\t]*\\1`*[ \\t]*$)"
+        },
+        {
+          "name": "comment.raw.markdown.corex",
+          "begin": "\\G[ \\t]*(~~~+)(?![ \\t]*(?:cx|corex)\\b)([A-Za-z0-9_.+-]*)[ \\t]*$",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.comment.corex" },
+            "2": { "name": "comment.raw.markdown.corex" }
+          },
+          "while": "\\G(?![ \\t]*\\1~*[ \\t]*$)"
+        },
+        {
           "match": "\\G[ \\t]*(```+|~~~+)([A-Za-z0-9_.+-]*)[ \\t]*$",
           "captures": {
             "1": { "name": "punctuation.definition.comment.corex" },
             "2": { "name": "comment.raw.markdown.corex" }
           }
-        },
+        }
+      ]
+    },
+    "doc-prose-markdown": {
+      "patterns": [
         {
           "match": "\\G[ \\t]*(#{1,6})([ \\t]+[^\\r\\n]+)$",
           "captures": {
@@ -554,6 +574,32 @@
           "name": "constant.character.escape.markdown.corex",
           "match": "\\\\(?:[\\\\`*_{}\\[\\]()#+\\-.!|~]|$)"
         }
+      ]
+    },
+    "doc-markdown": {
+      "patterns": [
+        { "include": "#doc-fenced-blocks" },
+        { "include": "#doc-prose-markdown" }
+      ]
+    },
+    "item-doc-markdown": {
+      "patterns": [
+        { "include": "#doc-fenced-blocks" },
+        {
+          "comment": "DR-29 canonical return docstring entry: /| => description",
+          "match": "\\G[ \\t]*(=>)(?= |$)",
+          "captures": {
+            "1": { "name": "keyword.operator.documentation.return.corex" }
+          }
+        },
+        {
+          "comment": "DR-29 retired return docstring sigil: /| -> description",
+          "match": "\\G[ \\t]*(->)(?= |$)",
+          "captures": {
+            "1": { "name": "invalid.deprecated.documentation.retired-arrow.corex" }
+          }
+        },
+        { "include": "#doc-prose-markdown" }
       ]
     },
     "retired-block-comment": {
@@ -572,11 +618,30 @@
       ]
     },
     "directives": {
-      "match": "(#)(soa)\\b",
-      "captures": {
-        "1": { "name": "punctuation.definition.directive.corex" },
-        "2": { "name": "storage.modifier.soa.corex" }
-      }
+      "comment": "Retired #soa directive (DR-31 E0257)",
+      "name": "invalid.illegal.retired-directive.corex",
+      "match": "#soa\\b"
+    },
+    "lint-rule-selectors": {
+      "comment": "Phase 11.4a 49 active lint rule slugs, W0xxx codes, and category selectors",
+      "patterns": [
+        {
+          "name": "constant.other.lint-code.corex",
+          "match": "(?<![A-Za-z0-9_-])W0[0-9]{3}(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "support.constant.lint-rule.corex",
+          "match": "(?<![A-Za-z0-9_-])(?:ambiguous-unicode-text|ambient-dead-capability|bool-predicate-naming|clone-on-copy|collapsible-if|confusable-ident|conversion-prefix-mismatch|deprecated-use|exclusive-char-range-pattern|getter-prefix-noise|identical-operands|inlining-budget-exceeded|intra-package-barrel-import|manual-assign-or-swap|manual-orelse-or-try|missing-suppression-reason|multiline-or-pattern-guard|needless-bool-branch|needless-raw-string-hashes|needless-trailing-return|non-canonical-case|non-idiomatic-syntax|non-upper-hex-literal|noncanonical-import-locality|nondeterministic-sim-source|prefer-expect-over-allow|redundant-escape-sequence|redundant-literal-type|redundant-move-clone|redundant-private-contract|shadowed-binding|simplifiable-match|single-char-ident|single-use-temp|string-concat-in-loop|trivially-copy-pass-by-ref|ungrouped-numeric-literal|unicode-trojan-control|uninterpolated-fmt-braces|unit-expression-body|unreachable-pattern|unused-binding|unused-import|unused-mut-binding|unused-pkg-visibility|unused-region-alloc|unused-suppression|useless-format-string|vacated-projection-abort)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "support.constant.lint-rule.corex",
+          "match": "\\b[a-z][a-z0-9]*+(?:-[a-z0-9]++)++\\b"
+        },
+        {
+          "name": "support.constant.lint-rule.corex",
+          "match": "(?<![A-Za-z0-9_-])(?!(?:true|false)\\b)[a-z][a-z0-9]*(?=[ \\t]*(?:,|\\)|$|--|//))"
+        }
+      ]
     },
     "attributes": {
       "patterns": [
@@ -607,18 +672,7 @@
                 "2": { "name": "punctuation.separator.key-value.corex" }
               }
             },
-            {
-              "name": "constant.other.lint-code.corex",
-              "match": "(?<![A-Za-z0-9_-])W0[0-9]{3}(?![A-Za-z0-9_-])"
-            },
-            {
-              "name": "support.constant.lint-rule.corex",
-              "match": "\\b[a-z][a-z0-9]*+(?:-[a-z0-9]++)++\\b"
-            },
-            {
-              "name": "support.constant.lint-rule.corex",
-              "match": "(?<![A-Za-z0-9_-])(?!(?:true|false)\\b)[a-z][a-z0-9]*(?=[ \\t]*(?:,|\\)|$|//))"
-            },
+            { "include": "#lint-rule-selectors" },
             {
               "name": "punctuation.separator.comma.corex",
               "match": ","
@@ -656,6 +710,15 @@
           ]
         },
         {
+          "comment": "DR-31 @soa Structure-of-Arrays layout modifier",
+          "name": "meta.annotation.corex",
+          "match": "(@)(soa)\\b",
+          "captures": {
+            "1": { "name": "punctuation.definition.annotation.corex" },
+            "2": { "name": "storage.type.annotation.corex storage.modifier.soa.corex" }
+          }
+        },
+        {
           "name": "meta.annotation.corex",
           "match": "(@)([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
@@ -664,7 +727,8 @@
           }
         },
         {
-          "name": "keyword.operator.pattern.at.corex",
+          "comment": "Retired bare @ pattern sub-binding (DR-32 E0261)",
+          "name": "invalid.illegal.retired-at-pattern.corex",
           "match": "@"
         }
       ]
@@ -1312,50 +1376,131 @@
     "declarations": {
       "patterns": [
         {
-          "comment": "Module declaration: mod name",
-          "match": "\\b(mod)[ \\t]+([a-z_][a-z0-9_]*)\\b",
-          "captures": {
-            "1": { "name": "keyword.declaration.module.corex" },
-            "2": { "name": "entity.name.namespace.corex" }
-          }
+          "comment": "Retired mod keyword (DR-30 E0250)",
+          "name": "invalid.illegal.retired-mod.corex",
+          "match": "\\bmod\\b"
         },
         {
-          "comment": "Use import tree: use cx.fs.{self, File as F};",
+          "comment": "DR-30 dual-axis use import: use cx/fs as fs.{BufReader as Reader, File};",
           "name": "meta.use.corex",
           "begin": "\\b(use)\\b",
           "beginCaptures": {
             "1": { "name": "keyword.control.import.corex" }
           },
-          "end": ";",
+          "end": "(;)|(?=^[ \\t]*(?:pub|async|unsafe|comptime|fn|struct|enum|union|bit_field|trait|impl|type|const|extern|test|bench|@)\\b)",
           "endCaptures": {
-            "0": { "name": "punctuation.terminator.statement.corex" }
+            "1": { "name": "punctuation.terminator.statement.corex" }
           },
           "patterns": [
             { "include": "#comments" },
             { "include": "#strings" },
+            {
+              "name": "invalid.illegal.retired-mod.corex",
+              "match": "\\bmod\\b"
+            },
+            {
+              "name": "invalid.illegal.retired-self-import.corex",
+              "match": "\\bself\\b"
+            },
+            {
+              "name": "invalid.illegal.retired-super-import.corex",
+              "match": "\\bsuper\\b(?=[ \\t]*[./])"
+            },
+            {
+              "name": "invalid.illegal.glob-import.corex",
+              "match": "\\.\\*|\\{[ \\t]*\\*[ \\t]*\\}|\\*"
+            },
+            {
+              "name": "keyword.operator.navigation.relative.corex",
+              "match": "\\.\\./|\\./"
+            },
+            {
+              "name": "punctuation.separator.path.module.corex",
+              "match": "/"
+            },
             {
               "name": "keyword.control.import.as.corex",
               "match": "\\bas\\b"
             },
             {
               "name": "variable.language.self.corex",
-              "match": "\\bself\\b"
+              "match": "\\b_\\b"
             },
             {
               "name": "support.module.corex entity.name.namespace.corex",
-              "match": "\\b(?:cx|core|pkg)\\b"
-            },
-            {
-              "name": "storage.modifier.visibility.scope.corex",
-              "match": "\\bsuper\\b(?=\\.)"
+              "match": "(?<![./])\\b(?:cx|core|pkg)\\b"
             },
             {
               "name": "entity.name.namespace.corex",
-              "match": "\\b[a-z_][a-z0-9_]*\\b(?=\\.)"
+              "match": "\\b[a-z_][a-z0-9_]*\\b"
             },
             {
-              "name": "constant.language.import-export-all.corex",
-              "match": "\\*"
+              "comment": "Dot symbol/variant tree transition after module specifier",
+              "begin": "\\.(?![./*])",
+              "beginCaptures": {
+                "0": { "name": "punctuation.accessor.dot.corex" }
+              },
+              "end": "(?=;)|(?=^[ \\t]*(?:pub|async|unsafe|comptime|fn|struct|enum|union|bit_field|trait|impl|type|const|extern|test|bench|@)\\b)",
+              "patterns": [
+                { "include": "#comments" },
+                {
+                  "name": "invalid.illegal.retired-mod.corex",
+                  "match": "\\bmod\\b"
+                },
+                {
+                  "name": "invalid.illegal.retired-self-import.corex",
+                  "match": "\\bself\\b"
+                },
+                {
+                  "name": "invalid.illegal.glob-import.corex",
+                  "match": "\\.\\*|\\{[ \\t]*\\*[ \\t]*\\}|\\*"
+                },
+                {
+                  "name": "keyword.control.import.as.corex",
+                  "match": "\\bas\\b"
+                },
+                {
+                  "name": "variable.language.self.corex",
+                  "match": "\\b_\\b"
+                },
+                {
+                  "comment": "1-level nominal enum variant group: StatusCode.{NotFound, Ok as HttpOk}",
+                  "begin": "\\b([A-Z][A-Z0-9_]*+[a-z][A-Za-z0-9_]*+|[A-Z][0-9]*)[ \\t]*(\\.)[ \\t]*(\\{)",
+                  "beginCaptures": {
+                    "1": { "name": "entity.name.type.corex" },
+                    "2": { "name": "punctuation.accessor.dot.corex" },
+                    "3": { "name": "punctuation.section.braces.begin.corex" }
+                  },
+                  "end": "(\\})|(?=;)",
+                  "endCaptures": {
+                    "1": { "name": "punctuation.section.braces.end.corex" }
+                  },
+                  "patterns": [
+                    { "include": "#comments" },
+                    {
+                      "name": "invalid.illegal.retired-self-import.corex",
+                      "match": "\\bself\\b"
+                    },
+                    {
+                      "name": "invalid.illegal.glob-import.corex",
+                      "match": "\\*"
+                    },
+                    {
+                      "name": "keyword.control.import.as.corex",
+                      "match": "\\bas\\b"
+                    },
+                    {
+                      "name": "variable.other.enummember.corex",
+                      "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+                    },
+                    { "include": "#punctuation" },
+                    { "include": "#identifiers" }
+                  ]
+                },
+                { "include": "#types-and-constants" },
+                { "include": "#punctuation" },
+                { "include": "#identifiers" }
+              ]
             },
             { "include": "#types-and-constants" },
             { "include": "#punctuation" },
@@ -1472,40 +1617,42 @@
           }
         },
         {
-          "comment": "Function declaration + parameter list",
+          "comment": "Function declaration + parameter list + : ReturnType",
           "name": "meta.function.definition.corex",
           "begin": "\\b(fn)[ \\t]+([a-z_][a-z0-9_]*|[A-Z][A-Za-z0-9_]*)\\b",
           "beginCaptures": {
             "1": { "name": "keyword.declaration.function.corex" },
             "2": { "name": "entity.name.function.corex" }
           },
-          "end": "(?=[\\{=;])",
+          "end": "(?=[\\{;])|(?==>)",
           "patterns": [
             { "include": "#comments" },
             { "include": "#attributes" },
             { "include": "#balanced-brackets" },
             { "include": "#parameter-list" },
+            { "include": "#return-type-clause" },
             { "include": "#core-rules" }
           ]
         },
         {
-          "comment": "Subscript declaration + parameter list",
+          "comment": "Subscript declaration + parameter list + : ReturnType",
           "name": "meta.subscript.definition.corex",
           "begin": "\\b(subscript)\\b",
           "beginCaptures": {
             "1": { "name": "keyword.declaration.subscript.corex" }
           },
-          "end": "(?=[\\{;])",
+          "end": "(?=[\\{;])|(?==>)",
           "patterns": [
             { "include": "#comments" },
             { "include": "#attributes" },
             { "include": "#balanced-brackets" },
             { "include": "#parameter-list" },
+            { "include": "#return-type-clause" },
             { "include": "#core-rules" }
           ]
         },
         {
-          "comment": "Function pointer type: fn(a: u32, ...) -> i32",
+          "comment": "Function pointer type: fn(a: u32, ...): i32",
           "name": "meta.type.function.corex",
           "begin": "\\b(fn)[ \\t]*(\\()",
           "beginCaptures": {
@@ -1523,18 +1670,32 @@
           ]
         },
         {
-          "comment": "Prose test and bench items: test \"…\" (x: T) { … }",
+          "comment": "Prose test and bench items: test \"…\" (x: T): unit!E { … }",
           "name": "meta.test.definition.corex",
           "begin": "\\b(test|bench)(?=[ \\t]*(?:r#*)?\")",
           "beginCaptures": {
             "1": { "name": "keyword.declaration.test.corex" }
           },
-          "end": "(?=[\\{;])",
+          "end": "(?=[\\{;])|(?==>)",
           "patterns": [
             { "include": "#comments" },
             { "include": "#strings" },
             { "include": "#balanced-brackets" },
             { "include": "#parameter-list" },
+            {
+              "name": "meta.return-type.corex",
+              "begin": "(?:(?<=[\\)\"#])[ \\t]*|^[ \\t]*)(:)(?!=)",
+              "beginCaptures": {
+                "1": { "name": "punctuation.separator.type.return.corex" }
+              },
+              "end": "(?=[\\{;])|(?==>)",
+              "patterns": [
+                { "include": "#comments" },
+                { "include": "#strings" },
+                { "include": "#balanced-brackets" },
+                { "include": "#core-rules" }
+              ]
+            },
             { "include": "#core-rules" }
           ]
         },
@@ -1555,13 +1716,32 @@
           }
         },
         {
-          "comment": "Immutable walrus condition binding: (n: usize := expr) or (n := expr)",
-          "match": "\\b([a-z_][a-z0-9_]*)(?:[ \\t]*(:)(?!=)(?=(?>(?:[^;:\\r\\n,\\(\\)\\{\\}]|\\([^;\\r\\n\\(\\)]*\\))*):=)|(?=[ \\t]*:=))",
+          "comment": "Pattern sub-binding ([var | & | &mut] x := Pat) and condition walrus binding (n [: T] := expr)",
+          "match": "(?:\\b(var)[ \\t]+|(&)(?:[ \\t]*(mut)[ \\t]+|[ \\t]*))?\\b([a-z_][a-z0-9_]*)(?:[ \\t]*(:)(?!=)(?=(?>(?:[^;:\\r\\n,\\(\\)\\{\\}]|\\([^;\\r\\n\\(\\)]*\\))*):=)|[ \\t]*(:=))",
           "captures": {
-            "1": { "name": "variable.other.readwrite.corex" },
-            "2": { "name": "punctuation.separator.type.corex" }
+            "1": { "name": "storage.modifier.mutability.corex" },
+            "2": { "name": "keyword.operator.borrow.corex" },
+            "3": { "name": "storage.modifier.mutability.corex" },
+            "4": { "name": "variable.other.readwrite.corex" },
+            "5": { "name": "punctuation.separator.type.corex" },
+            "6": { "name": "keyword.operator.assignment.walrus.corex" }
           }
         }
+      ]
+    },
+    "return-type-clause": {
+      "comment": "Return-type annotation clause preventing tuple/(CallableType) returns from matching #parameter-list",
+      "name": "meta.return-type.corex",
+      "begin": "(?:(?<=\\))[ \\t]*|^[ \\t]*)(:)(?!=)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.separator.type.return.corex" }
+      },
+      "end": "(?=[\\{;])|(?==>)|(?=\\bwhere\\b)",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#balanced-brackets" },
+        { "include": "#core-rules" }
       ]
     },
     "parameter-list": {
@@ -1610,17 +1790,16 @@
     "labels": {
       "patterns": [
         {
-          "comment": "Loop and match FSM label declarations at statement/expression-start positions",
-          "match": "(?:^[ \\t]*+|(?:(?<!==|!=|<=|>=)(?<==)|(?<=;)|(?<==>)|(?<=\\|>)|\\b(return|yield|defer|errdefer|orelse|catch)\\b)[ \\t]*+)(?:([a-z_][a-z0-9_]*)[ \\t]*(:)[ \\t]*(?=(?:for|while|loop|match|comptime[ \\t]+for)\\b))",
+          "comment": "DR-32 symmetric loop and match FSM label declarations: ^find for, ^fsm match",
+          "match": "(?<![A-Za-z0-9_\\)\\]])(\\^)([a-z_][a-z0-9_]*)\\b(?=[ \\t]+(?:for|while|loop|match|comptime)\\b)",
           "captures": {
-            "1": { "name": "keyword.control.corex" },
-            "2": { "name": "entity.name.label.corex" },
-            "3": { "name": "punctuation.separator.label.corex" }
+            "1": { "name": "punctuation.definition.label.corex" },
+            "2": { "name": "entity.name.label.corex" }
           }
         },
         {
-          "comment": "Labeled break and continue jumps: continue :fsm .Next, break :find idx",
-          "match": "\\b(break|continue)(?:[ \\t]*(:)((?:[a-z_][a-z0-9_]*)\\b))?",
+          "comment": "DR-32 break and continue jumps with optional ^label target: break ^find idx, continue ^fsm .Next",
+          "match": "\\b(break|continue)(?:[ \\t]*(\\^)([a-z_][a-z0-9_]*)\\b)?",
           "captures": {
             "1": { "name": "keyword.control.flow.corex" },
             "2": { "name": "punctuation.definition.label.corex" },
@@ -1666,8 +1845,16 @@
           }
         },
         {
+          "comment": "DR-32 slice-rest subslice borrow capture: [h, ..&mid, t] and [h, ..&mut mid, t]",
+          "match": "(?<=\\.\\.)(&)(?:[ \\t]*(mut)\\b)?",
+          "captures": {
+            "1": { "name": "keyword.operator.borrow.corex" },
+            "2": { "name": "storage.modifier.mutability.corex" }
+          }
+        },
+        {
           "comment": "Distinct nominal type wrapper: type Id = distinct u64;",
-          "match": "(?<!==|!=|<=|>=)(?<==)[ \\t]*(distinct)(?=[ \\t]+(?:[~&*\\[#\\(|]|[A-Za-z_][A-Za-z0-9_]*\\b))",
+          "match": "(?<!==|!=|<=|>=)(?<==)[ \\t]*(distinct)(?=[ \\t]+(?:[~&*\\[@\\(|]|[A-Za-z_][A-Za-z0-9_]*\\b))",
           "captures": {
             "1": { "name": "storage.modifier.distinct.corex" }
           }
@@ -1688,17 +1875,46 @@
         }
       ]
     },
+    "error-captures": {
+      "comment": "DR-32 scoped error captures: catch |[var | &]e| and errdefer |e|",
+      "patterns": [
+        {
+          "match": "\\b(catch)[ \\t]*(\\|)[ \\t]*(?:(var)[ \\t]+|(&)[ \\t]*)?(?:(_)|([a-z_][a-z0-9_]*))[ \\t]*(\\|)",
+          "captures": {
+            "1": { "name": "keyword.control.corex" },
+            "2": { "name": "keyword.operator.parameters.begin.corex" },
+            "3": { "name": "storage.modifier.mutability.corex" },
+            "4": { "name": "keyword.operator.borrow.corex" },
+            "5": { "name": "variable.language.self.corex" },
+            "6": { "name": "variable.parameter.corex" },
+            "7": { "name": "keyword.operator.parameters.end.corex" }
+          }
+        },
+        {
+          "match": "\\b(errdefer)[ \\t]*(\\|)[ \\t]*(?:(_)|([a-z_][a-z0-9_]*))[ \\t]*(\\|)",
+          "captures": {
+            "1": { "name": "keyword.control.corex" },
+            "2": { "name": "keyword.operator.parameters.begin.corex" },
+            "3": { "name": "variable.language.self.corex" },
+            "4": { "name": "variable.parameter.corex" },
+            "5": { "name": "keyword.operator.parameters.end.corex" }
+          }
+        }
+      ]
+    },
     "closure-params": {
       "comment": "Closure parameter lists and closure type signatures |…| at expression/type-start positions",
-      "begin": "(?:(?<=[\\(\\[\\{,;=:>])[ \\t]*+|^[ \\t]*+(?!\\|[ \\t]+(?!(?:own|mut|var)\\b)[a-z_][a-z0-9_]*[ \\t]+\\|)|(?:\\b(own)\\b|\\b(async)\\b|\\b(catch|else|errdefer|orelse|return|yield)\\b|\\b(and|or|not)\\b)[ \\t]*+)(?:(@)([A-Za-z_][A-Za-z0-9_]*)[ \\t]++)?(\\|)(?!\\||>|=)(?=[ \\t]*(?:@[A-Za-z_]|&|\\*|#soa\\b|\\(|\\[[ \\t]*[A-Za-z_&*#\\(\\[]|(?!(?:true|false)\\b)(?:[a-z_][a-z0-9_]*|[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)\\b))(?=[^|\\r\\n]*\\|(?![ \\t]*=>)(?!\\|))",
+      "begin": "(?:(?:(?<=[\\(\\[\\{,;=:>])|(?<!\\|\\|)(?<=\\|))[ \\t]*+|^[ \\t]*+(?!\\|[ \\t]+(?!(?:own|mut|var)\\b)[A-Za-z_][A-Za-z0-9_]*[ \\t]+\\|)|(?:\\b(own)\\b|\\b(async)\\b|\\b(else|orelse|return|yield|for|if|while|match|in|catch)\\b|\\b(and|or|not)\\b|\\b(impl)\\b|\\b(where)\\b)[ \\t]*+)(?:(@)([A-Za-z_][A-Za-z0-9_]*)[ \\t]++)?(\\|)(?!\\||>|=)(?=[ \\t]*(?:@[A-Za-z_]|&|\\*|\\(|\\[[ \\t]*[A-Za-z_&*@\\(\\[]|(?!(?:true|false)\\b)(?:[a-z_][a-z0-9_]*|[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)\\b))(?=[^|\\r\\n]*\\|(?![ \\t]*=>)(?!\\|))",
       "beginCaptures": {
         "1": { "name": "storage.modifier.ownership.corex" },
         "2": { "name": "keyword.control.async.corex" },
         "3": { "name": "keyword.control.corex" },
         "4": { "name": "keyword.operator.word.corex" },
-        "5": { "name": "meta.annotation.corex punctuation.definition.annotation.corex" },
-        "6": { "name": "meta.annotation.corex storage.type.annotation.corex" },
-        "7": { "name": "keyword.operator.parameters.begin.corex" }
+        "5": { "name": "keyword.declaration.corex" },
+        "6": { "name": "keyword.control.guard.where.corex" },
+        "7": { "name": "meta.annotation.corex punctuation.definition.annotation.corex" },
+        "8": { "name": "meta.annotation.corex storage.type.annotation.corex" },
+        "9": { "name": "keyword.operator.parameters.begin.corex" }
       },
       "end": "(\\|)|(?=$)",
       "endCaptures": {
@@ -1708,14 +1924,14 @@
         { "include": "#comments" },
         { "include": "#attributes" },
         {
-          "comment": "Primitive types inside closure type |i32, u8| -> bool",
+          "comment": "Primitive types inside closure type |i32, u8|: bool",
           "name": "storage.type.primitive.corex",
           "match": "\\b(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\b"
         },
         { "include": "#parameter-entry" },
         {
-          "comment": "Untyped closure parameter with optional & / &mut / own / var modifier",
-          "match": "(?:(&)(?:[ \\t]*(mut)\\b)?|(?:\\b(var)[ \\t]+)?\\b(own)[ \\t]+|\\b(var)[ \\t]+)?\\b(?!self\\b)([a-z_][a-z0-9_]*)\\b(?=[ \\t]*[,\\|])",
+          "comment": "Untyped closure parameter with optional & / &mut / own / var modifier (excluding primitives, FFI scalars, and _)",
+          "match": "(?:(&)(?:[ \\t]*(mut)\\b)?|(?:\\b(var)[ \\t]+)?\\b(own)[ \\t]+|\\b(var)[ \\t]+)?\\b(?!self\\b|_\\b|(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b)([a-z_][a-z0-9_]*)\\b(?=[ \\t]*[,\\|])",
           "captures": {
             "1": { "name": "keyword.operator.borrow.corex" },
             "2": { "name": "storage.modifier.mutability.corex" },
@@ -1758,7 +1974,7 @@
         {
           "comment": "Remaining declaration keywords when not matched by header rules",
           "name": "keyword.declaration.corex",
-          "match": "\\b(?:fn|struct|enum|union|trait|impl|type|const|let|bit_field|subscript|mod)\\b"
+          "match": "\\b(?:fn|struct|enum|union|trait|impl|type|const|let|bit_field|subscript)\\b"
         },
         {
           "comment": "Mutability modifiers mut and var",
@@ -1781,9 +1997,14 @@
           "match": "\\b(?:pub|comptime|extern)\\b"
         },
         {
-          "comment": "Where-clause and implicit Context capability keywords",
+          "comment": "DR-32 match arm guard where keyword",
+          "name": "keyword.control.guard.where.corex",
+          "match": "\\bwhere\\b"
+        },
+        {
+          "comment": "Implicit Context capability keyword",
           "name": "keyword.other.corex",
-          "match": "\\b(?:where|context)\\b"
+          "match": "\\bcontext\\b"
         },
         {
           "comment": "Boolean literals",
@@ -1828,6 +2049,14 @@
           "comment": "Built-in global prelude and @derive traits",
           "name": "entity.name.type.interface.corex",
           "match": "\\b(?:Arbitrary|AutoDrop|Clone|Debug|Default|Deserialize|Display|Drop|From|FromError|Future|Hash|Hasher|Iterator|Send|Serialize|Sync)\\b"
+        },
+        {
+          "comment": "DR-26 contextual raw-pointer .null constant",
+          "match": "(?<![A-Za-z0-9_.\\)\\]\\?])(\\.)(null)\\b",
+          "captures": {
+            "1": { "name": "punctuation.accessor.dot.corex" },
+            "2": { "name": "constant.language.null-ptr.corex" }
+          }
         },
         {
           "comment": "Contextual dot-variant (.Some, .None, .Ok, .Err, .SeqCst)",
@@ -1907,7 +2136,7 @@
         },
         {
           "comment": "Method or associated function call: .method(…) or .method[TypeArgs](…)",
-          "match": "(?<!\\.)(\\.)([a-z_][a-z0-9_]*)(?=[ \\t]*(?:\\(|\\[(?:const\\b|#soa\\b|(?:any|dyn)[ \\t]+|&(?:[ \\t]*(?:mut\\b|out\\b)|[\\[*\\(A-Z]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b)|own\\b|\\*|~[ \\t]*[A-Z]|\\||(?:unsafe|extern|fn)\\b|\\([ \\t]*(?:[A-Z&*\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|\\[[ \\t]*(?:[A-Z&*\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|Self|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b(?![ \\t]*\\.)|(?:[a-z_][a-z0-9_]*+\\.)*+(?:[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)[ \\t]*(?:[\\],?\\[|!+]|is\\b))))",
+          "match": "(?<!\\.)(\\.)([a-z_][a-z0-9_]*)(?=[ \\t]*(?:\\(|\\[(?:const\\b|@soa\\b|(?:any|dyn)[ \\t]+|&(?:[ \\t]*(?:mut\\b|out\\b|@soa\\b)|[\\[*\\(A-Z]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b)|own\\b|\\*|~[ \\t]*[A-Z]|\\||(?:unsafe|extern|fn)\\b|\\([ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|\\[[ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|Self|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b(?![ \\t]*\\.)|(?:[a-z_][a-z0-9_]*+\\.)*+(?:[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)[ \\t]*(?:[\\],?\\[|!+]|is\\b))))",
           "captures": {
             "1": { "name": "punctuation.accessor.dot.corex" },
             "2": { "name": "entity.name.function.member.corex" }
@@ -1916,7 +2145,7 @@
         {
           "comment": "Free function call: func(…) or func[TypeArgs](…)",
           "name": "entity.name.function.corex",
-          "match": "\\b([a-z_][a-z0-9_]*)(?=[ \\t]*(?:\\(|\\[(?:const\\b|#soa\\b|(?:any|dyn)[ \\t]+|&(?:[ \\t]*(?:mut\\b|out\\b)|[\\[*\\(A-Z]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b)|own\\b|\\*|~[ \\t]*[A-Z]|\\||(?:unsafe|extern|fn)\\b|\\([ \\t]*(?:[A-Z&*\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|\\[[ \\t]*(?:[A-Z&*\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|Self|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b(?![ \\t]*\\.)|(?:[a-z_][a-z0-9_]*+\\.)*+(?:[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)[ \\t]*(?:[\\],?\\[|!+]|is\\b))))"
+          "match": "\\b([a-z_][a-z0-9_]*)(?=[ \\t]*(?:\\(|\\[(?:const\\b|@soa\\b|(?:any|dyn)[ \\t]+|&(?:[ \\t]*(?:mut\\b|out\\b|@soa\\b)|[\\[*\\(A-Z]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b)|own\\b|\\*|~[ \\t]*[A-Z]|\\||(?:unsafe|extern|fn)\\b|\\([ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|\\[[ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|Self|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b(?![ \\t]*\\.)|(?:[a-z_][a-z0-9_]*+\\.)*+(?:[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)[ \\t]*(?:[\\],?\\[|!+]|is\\b))))"
         },
         {
           "comment": "Module path chain before .Type or .CONST: pkg_mod.sub.Widget, limits.MAX_SLOTS",
@@ -1966,24 +2195,34 @@
           "match": "\\.\\.=?"
         },
         {
-          "comment": "Thin return-type arrow ->",
-          "name": "punctuation.separator.return-type.corex",
+          "comment": "Retired thin return-type arrow -> (DR-29 E0244)",
+          "name": "invalid.illegal.retired-arrow.corex",
           "match": "->"
         },
         {
-          "comment": "Match arm fat arrow =>",
+          "comment": "Match arm and single-expression function fat arrow =>",
           "name": "keyword.operator.arrow.fat.corex",
           "match": "=>"
         },
         {
-          "comment": "Data transformation pipeline |>",
-          "name": "keyword.operator.pipeline.corex",
+          "comment": "Retired data transformation pipeline |> (DR-32 E0264)",
+          "name": "invalid.illegal.retired-operator.corex",
           "match": "\\|>"
         },
         {
-          "comment": "Condition walrus binding operator :=",
+          "comment": "Condition walrus and pattern sub-binding operator :=",
           "name": "keyword.operator.assignment.walrus.corex",
           "match": ":="
+        },
+        {
+          "comment": "DR-26 wrapping compound assignment operators +%=, -%=, *%=",
+          "name": "keyword.operator.assignment.compound.wrapping.corex",
+          "match": "[+\\-*]%="
+        },
+        {
+          "comment": "DR-26 saturating compound assignment operators +|=, -|=, *|=",
+          "name": "keyword.operator.assignment.compound.saturating.corex",
+          "match": "[+\\-*]\\|="
         },
         {
           "comment": "Compound shift and bitwise assignment operators <<=, >>=, &=, |=, ^=",
@@ -2036,7 +2275,7 @@
           "match": "\\$"
         },
         {
-          "comment": "Assignment / single-expression function =",
+          "comment": "Assignment and default-parameter operator =",
           "name": "keyword.operator.assignment.corex",
           "match": "=(?!=|>)"
         },
@@ -2062,6 +2301,13 @@
         { "name": "punctuation.section.brackets.end.corex", "match": "\\]" },
         { "name": "punctuation.terminator.statement.corex", "match": ";" },
         { "name": "punctuation.separator.comma.corex", "match": "," },
+        {
+          "comment": "Callable type and return-typed closure colon after ) or |",
+          "match": "(?<=[\\)\\|])[ \\t]*(:)(?!=)",
+          "captures": {
+            "1": { "name": "punctuation.separator.type.return.corex" }
+          }
+        },
         { "name": "punctuation.separator.colon.corex", "match": ":" },
         { "name": "punctuation.accessor.dot.corex", "match": "\\." }
       ]

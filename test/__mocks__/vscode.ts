@@ -218,6 +218,8 @@ export interface MockSymbolInformation {
 
 /** Completion candidate matching `vscode.CompletionItem`. */
 export interface MockCompletionItem {
+  /** Optional out-of-band edits applied alongside insertion (e.g., header `use` auto-imports). */
+  additionalTextEdits?: MockTextEdit[];
   /** Concise type or signature detail. */
   detail?: string;
   /** Optional plain or Markdown documentation. */
@@ -573,6 +575,24 @@ export interface MockConfigurationChangeEvent {
   readonly affectsConfiguration: (section: string) => boolean;
 }
 
+/** Single file or directory rename pair inside `MockFileWillRenameEvent`. */
+export interface MockFileWillRenameEntry {
+  /** Destination URI after the rename or move. */
+  readonly newUri: MockUri;
+  /** Source URI prior to the rename or move. */
+  readonly oldUri: MockUri;
+}
+
+/** Event payload emitted on `workspace.onWillRenameFiles`. */
+export interface MockFileWillRenameEvent {
+  /** Files or directories queued for rename. */
+  readonly files: readonly MockFileWillRenameEntry[];
+  /** Cancellation token scoped to the rename pre-hook. */
+  readonly token: MockCancellationToken;
+  /** Registers a synchronous `WorkspaceEdit` promise delaying the rename until resolved. */
+  readonly waitUntil: (thenable: PromiseLike<unknown>) => void;
+}
+
 /** Workspace folder entry inside `workspace.workspaceFolders`. */
 export interface MockWorkspaceFolder {
   /** Zero-based workspace folder index. */
@@ -653,6 +673,8 @@ export interface MockProviderRegistry {
   readonly codeLens: unknown[];
   /** Active `CompletionItemProvider` instances. */
   readonly completion: unknown[];
+  /** Trigger characters registered with the active `CompletionItemProvider`. */
+  readonly completionTriggerCharacters: string[];
   /** Active `DefinitionProvider` instances. */
   readonly definition: unknown[];
   /** Active `DocumentFormattingEditProvider` instances. */
@@ -969,6 +991,7 @@ const providerRegistryState: MockProviderRegistry = {
   codeActions: [],
   codeLens: [],
   completion: [],
+  completionTriggerCharacters: [],
   definition: [],
   documentFormatting: [],
   documentHighlight: [],
@@ -1031,6 +1054,9 @@ let foldersEmitter = buildEventEmitter();
 
 /** Event emitter backing `vscode.workspace.onDidChangeConfiguration`. */
 let configEmitter = buildEventEmitter<MockConfigurationChangeEvent>();
+
+/** Event emitter backing `vscode.workspace.onWillRenameFiles`. */
+let willRenameFilesEmitter = buildEventEmitter<MockFileWillRenameEvent>();
 
 /** Event emitter backing `vscode.window.onDidChangeActiveTextEditor`. */
 let activeEditorEmitter = buildEventEmitter<MockTextEditor | undefined>();
@@ -1782,6 +1808,9 @@ export const workspace = {
   get onDidSaveTextDocument(): MockEvent<MockTextDocument> {
     return saveDocEmitter.event;
   },
+  get onWillRenameFiles(): MockEvent<MockFileWillRenameEvent> {
+    return willRenameFilesEmitter.event;
+  },
   get textDocuments(): readonly MockTextDocument[] {
     return openDocumentsState;
   },
@@ -1990,8 +2019,13 @@ export const languages = {
   registerCompletionItemProvider(
     _selector: unknown,
     provider: unknown,
-    ..._triggers: string[]
+    ...triggers: string[]
   ): MockDisposable {
+    providerRegistryState.completionTriggerCharacters.splice(
+      0,
+      providerRegistryState.completionTriggerCharacters.length,
+      ...triggers
+    );
     return registerProviderInBucket(providerRegistryState.completion, provider);
   },
   registerDefinitionProvider(_selector: unknown, provider: unknown): MockDisposable {
@@ -2107,6 +2141,7 @@ export function resetVscodeMock(): void {
   trustEmitter.dispose();
   foldersEmitter.dispose();
   configEmitter.dispose();
+  willRenameFilesEmitter.dispose();
   activeEditorEmitter.dispose();
   visibleRangesEmitter.dispose();
   editorSelectionEmitter.dispose();
@@ -2117,6 +2152,7 @@ export function resetVscodeMock(): void {
   trustEmitter = buildEventEmitter();
   foldersEmitter = buildEventEmitter();
   configEmitter = buildEventEmitter<MockConfigurationChangeEvent>();
+  willRenameFilesEmitter = buildEventEmitter<MockFileWillRenameEvent>();
   activeEditorEmitter = buildEventEmitter<MockTextEditor | undefined>();
   visibleRangesEmitter = buildEventEmitter<MockTextEditorVisibleRangesChangeEvent>();
   editorSelectionEmitter = buildEventEmitter<MockTextEditorSelectionChangeEvent>();
@@ -2374,6 +2410,44 @@ export function setActiveColorThemeKind(kind: 1 | 2 | 3 | 4): void {
  */
 export function setMockShellPath(nextShellPath: string): void {
   shellPathState = nextShellPath;
+}
+
+/**
+ * Fires `workspace.onWillRenameFiles` synchronously, awaits all `waitUntil` promises, and applies returned `WorkspaceEdit`s.
+ *
+ * @param files   Ordered `{ oldUri, newUri }` rename entries.
+ * @param token   Optional cancellation token (`createMockCancelToken().token` by default).
+ */
+export async function fireWillRenameFiles(
+  files: readonly MockFileWillRenameEntry[],
+  token: MockCancellationToken = createMockCancelToken().token
+): Promise<MockWorkspaceEdit[]> {
+  const pending: PromiseLike<unknown>[] = [];
+  let isDispatching = true;
+  willRenameFilesEmitter.fire({
+    files,
+    token,
+    waitUntil(thenable: PromiseLike<unknown>): void {
+      if (!isDispatching) {
+        throw new Error('FileWillRenameEvent.waitUntil must be called synchronously.');
+      }
+      pending.push(thenable);
+    },
+  });
+  isDispatching = false;
+  const applied: MockWorkspaceEdit[] = [];
+  for (const resolved of await Promise.all(pending)) {
+    if (
+      typeof resolved === 'object' &&
+      resolved !== null &&
+      typeof (resolved as Partial<MockWorkspaceEdit>).entries === 'function'
+    ) {
+      const wsEdit = resolved as MockWorkspaceEdit;
+      applied.push(wsEdit);
+      await workspace.applyEdit(wsEdit);
+    }
+  }
+  return applied;
 }
 
 /** Returns live references to recorded UI surfaces, providers, commands, and watchers. */

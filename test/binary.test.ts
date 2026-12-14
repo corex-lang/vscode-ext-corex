@@ -473,16 +473,16 @@ describe('Tier 4 & Tier 5 – COREX_HOME, ~/.corex/bin, PATHEXT, and POSIX 0o111
 // -------------- Toolchain Root & --internal-core --------------
 
 describe('isCorexToolchainRoot and isInternalCoreEnabled', () => {
-  it('identifies valid CoreX toolchain roots (core/root.cx + stage0/ or compiler/)', () => {
+  it('identifies valid CoreX toolchain roots (core/lib.cx + stage0/ or compiler/)', () => {
     const stage0Repo = path.resolve('/repos/corex-stage0');
     const selfHostedRepo = path.resolve('/repos/corex-selfhosted');
     const incompleteRepo = path.resolve('/repos/incomplete');
 
     const statFn = createVirtualStat({
-      [path.resolve(incompleteRepo, 'core/root.cx')]: 'exec',
+      [path.resolve(incompleteRepo, 'core/lib.cx')]: 'exec',
       [path.resolve(selfHostedRepo, 'compiler')]: 'dir',
-      [path.resolve(selfHostedRepo, 'core/root.cx')]: 'file644',
-      [path.resolve(stage0Repo, 'core/root.cx')]: 'file644',
+      [path.resolve(selfHostedRepo, 'core/lib.cx')]: 'file644',
+      [path.resolve(stage0Repo, 'core/lib.cx')]: 'file644',
       [path.resolve(stage0Repo, 'stage0')]: 'dir',
     });
 

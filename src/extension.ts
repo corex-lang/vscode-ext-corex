@@ -112,6 +112,7 @@ import type {
   LspDocumentHighlight,
   LspDocumentSymbol,
   LspFileChangeType,
+  LspFileRename,
   LspInlayHint,
   LspLocation,
   LspPosition,
@@ -122,6 +123,7 @@ import type {
   LspSymbolInformation,
   LspTextEdit,
   LspWorkspaceFolder,
+  WillRenameFilesParams,
 } from '@/types';
 import {
   COREX_TITLE,
@@ -157,9 +159,9 @@ const VsRange = Range;
 const VsTextEdit = TextEdit;
 const VsWsEdit = WorkspaceEdit;
 const parseUri = Uri.parse;
-const vsCmds = commands;
 const vsLangs = languages;
-const regCmd = vsCmds.registerCommand;
+const regCmd = commands.registerCommand;
+const execVsCmd = commands.executeCommand;
 const QUICK_FIX_KIND = CodeActionKind.QuickFix;
 
 /** Shared status-bar Codicons, provider names, and common UI labels. */
@@ -185,8 +187,9 @@ const [
   SETTINGS_LABEL,
   CFG_WORD,
   WS_WORD,
+  INLAY_LABEL,
 ] = splitCsv(
-  'Language Server,Not found.,SemanticTokens,Start,Stop,Enable,Disable,check,circle-slash,sync~spin,warning,error,file,Document,Untrusted,Format,Output,Restart,Settings,Configuration,Workspace'
+  'Language Server,Not found.,SemanticTokens,Start,Stop,Enable,Disable,check,circle-slash,sync~spin,warning,error,file,Document,Untrusted,Format,Output,Restart,Settings,Configuration,Workspace,Inlay Hints'
 ) as [
   string,
   string,
@@ -200,6 +203,7 @@ const [
   StatusIcon,
   StatusIcon,
   StatusIcon,
+  string,
   string,
   string,
   string,
@@ -306,16 +310,6 @@ const formatProviderSubs: (Disposable | undefined)[] = [];
 const crashTimestamps: number[] = [];
 
 /**
- * Executes a VS Code command with optional arguments.
- *
- * @param commandId   Command identifier to invoke.
- * @param args        Optional command arguments.
- */
-function execVsCmd(commandId: string, ...args: unknown[]): Thenable<unknown> {
-  return vsCmds.executeCommand(commandId, ...args);
-}
-
-/**
  * Constructs a `MarkdownString` with inline HTML enabled, enabling `$(icon)` Codicons and `command:` links only when `allowCmds` is `true`.
  *
  * @param value       Markdown source text.
@@ -411,7 +405,7 @@ function charCol(pos: { readonly character: number }): number {
  * @param uri   Candidate VS Code `Uri`.
  */
 function validFileUri(uri: Uri): string | false {
-  const canonical = uri.toString();
+  const canonical = `${uri}`;
   return uri.scheme === FILE_SCHEME && isValidUri(canonical) && canonical;
 }
 
@@ -461,7 +455,7 @@ function resolveToolchain(
     resolveCorexBinary(cfg[4], { workspaceDirs }),
     isInternalCoreEnabled(cfg[5], workspaceDirs, fallbackFiles),
     workspaceDirs[0] ?? (fallbackFiles[0] && pathDirname(fallbackFiles[0])),
-    folders.map((folder) => ({ name: folder.name, uri: folder.uri.toString() })),
+    folders.map((folder) => ({ name: folder.name, uri: `${folder.uri}` })),
   ];
 }
 
@@ -480,14 +474,14 @@ function putBounded<T>(cache: Map<string, T>, uri: string, value: T): void {
 }
 
 /**
- * Wraps an element mapper into an untrusted array validator returning `R[] | null`.
+ * Wraps an element mapper into an untrusted array validator returning `R[] | undefined`.
  *
  * @param mapper   Element conversion callback.
  */
 function buildListMapper<T, R>(
   mapper: (item: T, index: number) => R
-): (rawValue: unknown) => R[] | null {
-  return (rawValue) => (isArray(rawValue) ? (rawValue as readonly T[]).map(mapper) : null);
+): (rawValue: unknown) => R[] | undefined {
+  return (rawValue) => (isArray(rawValue) ? (rawValue as readonly T[]).map(mapper) : undefined);
 }
 
 /**
@@ -614,7 +608,7 @@ function setStatus(icon: StatusIcon, summary: string): void {
     command: COREX_CMDS[3],
     text: `$(${pillIcon}) ${COREX_TITLE}`,
     tooltip: mkHtmlMd(
-      `**${COREX_TITLE}**${DOT_SEP}${summary} <sub>${wrapThemeSpan(`(ext v${extVersion})`)}</sub>\n\n${lspRow}  \n${fmtRow}\n\n${buildCmdLink(`Inlay Hints: ${cfg[3] ? 'On' : 'Off'}`, 4)}${DOT_SEP}[${SETTINGS_LABEL}](command:${CMD_OPEN_SETTINGS}?%22${COREX_ID}%22)${DOT_SEP}${buildCmdLink(OUTPUT_LABEL, 0)}`,
+      `**${COREX_TITLE}**${DOT_SEP}${summary} <sub>${wrapThemeSpan(`(ext v${extVersion})`)}</sub>\n\n${lspRow}  \n${fmtRow}\n\n${buildCmdLink(`${INLAY_LABEL}: ${cfg[3] ? 'On' : 'Off'}`, 4)}${DOT_SEP}[${SETTINGS_LABEL}](command:${CMD_OPEN_SETTINGS}?%22${COREX_ID}%22)${DOT_SEP}${buildCmdLink(OUTPUT_LABEL, 0)}`,
       true
     ),
   }).show();
@@ -764,23 +758,20 @@ function toVsDoc(docVal: unknown): string | MarkdownString | undefined {
     ? mkHtmlMd(
         rawMd
           .replace(/[⚠✗] [^\n •<]+/g, (hit) => wrapThemeSpan(hit, diagFg(hit[0] === '✗')))
-          .replace(
-            /<sub>[\s\S]*?<\/sub>/g,
-            (hit) => `<sub>${wrapThemeSpan(hit.slice(5, -6))}</sub>`
-          )
+          .replace(/(?<=<sub>)[\s\S]*?(?=<\/sub>)/g, (hit) => wrapThemeSpan(hit))
       )
     : rawMd;
 }
 
 /**
- * Validates and converts an untrusted `LspWorkspaceEdit` into a `WorkspaceEdit | null`.
+ * Validates and converts an untrusted `LspWorkspaceEdit` into a `WorkspaceEdit | undefined`.
  *
  * @param rawEdit   Untrusted workspace edit object.
  */
-function toVsWorkspaceEdit(rawEdit: unknown): WorkspaceEdit | null {
+function toVsWorkspaceEdit(rawEdit: unknown): WorkspaceEdit | undefined {
   const { changes = {} } = isRecord(rawEdit) ? rawEdit : { changes: null };
   if (!isRecord(changes)) {
-    return null;
+    return undefined;
   }
   const edit = new VsWsEdit();
   for (const [uri, rawEdits] of Object.entries(changes)) {
@@ -839,7 +830,7 @@ function syncOpenedDoc(document: TextDocument): void {
  * @param document   Closed or evicted document.
  */
 function closeTrackedDoc(document: TextDocument): void {
-  const uri = document.uri.toString();
+  const uri = `${document.uri}`;
   pullResultIds.delete(uri);
   diagnosticCollection?.delete(document.uri);
   const client = openDocVersions.delete(uri) && getRunningClient();
@@ -861,13 +852,13 @@ async function requestLsp<R>(
   method: string,
   params: unknown,
   token: CancellationToken | undefined,
-  mapFn: (rawValue: unknown) => R | null,
+  mapFn: (rawValue: unknown) => R | null | undefined,
   errMode: QueryErrorMode = 0
 ): Promise<R | null> {
   const client = isCorexActive() && readCfgTuple()[1] ? await sessionPromise : undefined;
   if (client && client === getRunningClient()) {
     try {
-      return mapFn(await client.request(method, params, token));
+      return mapFn(await client.request(method, params, token)) ?? null;
     } catch (error: unknown) {
       if (
         !isCanceled(token) &&
@@ -896,7 +887,7 @@ function queryDoc<R>(
   subMethod: string,
   extra: Readonly<Record<string, unknown>>,
   token: CancellationToken | undefined,
-  mapFn: (rawValue: unknown) => R | null,
+  mapFn: (rawValue: unknown) => R | null | undefined,
   errMode: QueryErrorMode = 0
 ): Promise<R | null> | null {
   const uri = validCxUri(document);
@@ -910,11 +901,13 @@ function queryDoc<R>(
  *
  * @param document   Target VS Code document.
  * @param range      Inspected document span.
+ * @param _context   Unused VS Code code-action context when invoked directly as provider callback.
  * @param token      Optional cancellation token.
  */
 function fetchQuickFixes(
   document: TextDocument,
   range: Range,
+  _context?: unknown,
   token?: CancellationToken
 ): Promise<CodeAction[] | null> | null {
   return queryDoc(
@@ -923,10 +916,10 @@ function fetchQuickFixes(
     { ...toRangeParam(range), context: { only: [QUICK_FIX_KIND] } },
     token,
     buildListMapper((act: LspCodeAction) =>
-      assignProps(new CodeAction(act.title, QUICK_FIX_KIND), {
+      assignProps(new CodeAction(act.title), {
         ...act,
         diagnostics: act.diagnostics && toVsDiagnostics(act.diagnostics),
-        edit: toVsWorkspaceEdit(act.edit) ?? undefined,
+        edit: toVsWorkspaceEdit(act.edit),
         kind: QUICK_FIX_KIND,
       })
     )
@@ -1016,7 +1009,7 @@ function registerLangProvider(kind: string, provider: unknown, ...extra: unknown
  */
 function registerDocProvider<R>(
   kind: string,
-  mapFn: (rawValue: unknown) => R | null,
+  mapFn: (rawValue: unknown) => R | null | undefined,
   ...extra: unknown[]
 ): Disposable {
   const base = cleanProviderKind(kind).replace('Item', '');
@@ -1117,7 +1110,9 @@ function querySem(
     extra,
     token,
     (rawValue) => {
-      const resId = isRecord(rawValue) && isStr(rawValue.resultId) ? rawValue.resultId : undefined;
+      const resId = isStr((rawValue as { readonly resultId?: unknown })?.resultId)
+        ? (rawValue as { readonly resultId: string }).resultId
+        : undefined;
       if (hasArrayProp(rawValue, 'edits')) {
         return new SemanticTokensEdits(
           (rawValue.edits as readonly LspSemanticTokensEdit[]).map(
@@ -1177,202 +1172,6 @@ function clearSessionTracking(): LspClientSession | undefined {
 function reportErrorStatus(message: string, error?: unknown): void {
   setStatus(ICON_ERR, message);
   logError(message, error);
-}
-
-/**
- * Registers all LSP-backed VS Code language feature providers once `client` is initialized.
- *
- * @param client   Initialized `LspClientSession` supplying `semanticTokensProvider.legend`.
- */
-function ensureLspProviders(client: LspClientSession): void {
-  if (lspProviderSubs[0]) {
-    return;
-  }
-  const srvLegend = client.initializeResult.capabilities.semanticTokensProvider?.legend;
-  const legend = new SemanticTokensLegend(
-    (srvLegend?.tokenTypes as string[] | undefined) ?? [],
-    (srvLegend?.tokenModifiers as string[] | undefined) ?? []
-  );
-  const fullSemMethod = `provide${DOC_WORD}${SEM_TOKENS}`;
-  lspProviderSubs.push(
-    registerLangProvider(
-      `!#${SEM_TOKENS}`,
-      {
-        [fullSemMethod]: (document: TextDocument, token: CancellationToken) =>
-          querySem(document, 'full', {}, token),
-        [`${fullSemMethod}Edits`]: (
-          document: TextDocument,
-          previousResultId: string,
-          token: CancellationToken
-        ) => querySem(document, 'full/delta', { previousResultId }, token),
-      },
-      legend
-    ),
-    registerLangProvider(
-      `#Range${SEM_TOKENS}`,
-      (document: TextDocument, range: Range, token: CancellationToken) =>
-        querySem(document, 'range', toRangeParam(range), token),
-      legend
-    ),
-    registerDocProvider('Hover', (rawValue) => {
-      const content = isRecord(rawValue) && toVsDoc(rawValue.contents);
-      return content ? new Hover(content, tryVsRange(rawValue.range)) : null;
-    }),
-    ...splitCsv(',Type').map((prefix) =>
-      registerDocProvider(`${prefix}Definition`, (rawValue) =>
-        mapLocationList(isRecord(rawValue) && isValidUri(rawValue.uri) ? [rawValue] : rawValue)
-      )
-    ),
-    registerDocProvider(
-      '#Highlight*',
-      buildListMapper(
-        (hit: LspDocumentHighlight) =>
-          new DocumentHighlight(
-            toVsRange(hit.range),
-            shiftEnum(hit.kind ?? 1, 2) as DocumentHighlightKind
-          )
-      )
-    ),
-    registerLangProvider(
-      'Reference*',
-      (
-        document: TextDocument,
-        position: Position,
-        context: ReferenceContext,
-        token: CancellationToken
-      ) => queryDoc(document, 'references', { context, position }, token, mapLocationList)
-    ),
-    registerDocProvider('#Symbol*', buildListMapper(toVsDocSymbol)),
-    registerDocProvider(
-      'CodeLens+',
-      buildListMapper(
-        (lens: { readonly command?: Command; readonly range?: LspRange }) =>
-          new CodeLens(toVsRange(lens.range), lens.command)
-      )
-    ),
-    registerLangProvider(`${WS_WORD}Symbol*`, (query: string, token: CancellationToken) =>
-      requestLsp(
-        `${WS_LOWER}/symbol`,
-        { query },
-        token,
-        buildListMapper((sym: LspSymbolInformation) =>
-          assignProps(
-            new SymbolInformation(
-              sym.name,
-              shiftEnum(sym.kind, 25) as SymbolKind,
-              sym.containerName ?? '',
-              toVsLocation(sym.location)
-            ),
-            { tags: pickTags<SymbolTag>(sym.tags) }
-          )
-        )
-      )
-    ),
-    registerDocProvider(
-      'CompletionItem*',
-      (rawValue) =>
-        hasArrayProp(rawValue, 'items')
-          ? new CompletionList(
-              (rawValue.items as readonly LspCompletionItem[]).map((item, i) => {
-                const te = item.textEdit;
-                return assignProps(
-                  new CompletionItem(
-                    item.label,
-                    item.kind ? (shiftEnum(item.kind, 24) as CompletionItemKind) : undefined
-                  ),
-                  {
-                    detail: item.detail,
-                    documentation: toVsDoc(item.documentation),
-                    insertText: te?.newText ?? item.insertText,
-                    range: te && toVsRange(te.range),
-                    sortText: `${1e5 + i}`,
-                    tags: pickTags<CompletionItemTag>(item.tags),
-                  }
-                );
-              }),
-              rawValue.isIncomplete as boolean | undefined
-            )
-          : null,
-      ...'.@:'
-    ),
-    registerDocProvider(
-      'SignatureHelp',
-      (rawValue) =>
-        hasArrayProp(rawValue, 'signatures')
-          ? assignProps(new SignatureHelp(), {
-              activeParameter: toNonNegInt(rawValue.activeParameter),
-              activeSignature: toNonNegInt(rawValue.activeSignature),
-              signatures: (rawValue.signatures as readonly LspSignatureInformation[]).map((sig) =>
-                assignProps(new SignatureInformation(sig.label), {
-                  ...sig,
-                  documentation: toVsDoc(sig.documentation),
-                  parameters:
-                    sig.parameters?.map(
-                      (param) =>
-                        new ParameterInformation(
-                          param.label as string | [number, number],
-                          toVsDoc(param.documentation)
-                        )
-                    ) ?? [],
-                })
-              ),
-            })
-          : null,
-      ...'(,['
-    ),
-    registerLangProvider(
-      '!InlayHints',
-      (document: TextDocument, range: Range, token: CancellationToken) =>
-        readCfgTuple()[3]
-          ? queryDoc(
-              document,
-              'inlayHint',
-              toRangeParam(range),
-              token,
-              buildListMapper((rawHint: LspInlayHint) => {
-                const pos = toVsPos(rawHint.position);
-                return assignProps(new InlayHint(pos, rawHint.label), {
-                  ...rawHint,
-                  kind: pickTags<InlayHintKind>([rawHint.kind as number], 2)?.[0],
-                  position: pos,
-                  textEdits: mapEditList(rawHint.textEdits) ?? undefined,
-                  tooltip: toVsDoc(rawHint.tooltip),
-                });
-              })
-            )
-          : []
-    ),
-    registerLangProvider(
-      'CodeActions',
-      (document: TextDocument, range: Range, _context: unknown, token: CancellationToken) =>
-        fetchQuickFixes(document, range, token),
-      { providedCodeActionKinds: [QUICK_FIX_KIND] }
-    ),
-    registerLangProvider('Rename', {
-      prepareRename: (document: TextDocument, position: Position, token: CancellationToken) =>
-        queryDoc(
-          document,
-          'prepareRename',
-          { position },
-          token,
-          (rawValue) => {
-            const range =
-              isRecord(rawValue) && isStr(rawValue.placeholder) && tryVsRange(rawValue.range);
-            if (!range) {
-              throw new Error('No rename');
-            }
-            return { ...(rawValue as { placeholder: string }), range };
-          },
-          2
-        ),
-      provideRenameEdits: (
-        document: TextDocument,
-        position: Position,
-        newName: string,
-        token: CancellationToken
-      ) => queryDoc(document, 'rename', { newName, position }, token, toVsWorkspaceEdit, 2),
-    })
-  );
 }
 
 /**
@@ -1484,7 +1283,7 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
         onPublishDiagnostics: (params: LspPublishDiagnosticsParams) => {
           if (activeClient === client) {
             const targetUri = parseUri(params.uri);
-            const canonicalUri = targetUri.toString();
+            const canonicalUri = `${targetUri}`;
             pullResultIds.delete(canonicalUri);
             const knownVer = openDocVersions.get(canonicalUri) as number;
             if ((params.version ?? knownVer) >= knownVer) {
@@ -1504,11 +1303,201 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
       }
 
       activeClient = client;
-      ensureLspProviders(client);
+      const { capabilities, serverInfo } = client.initializeResult;
+      if (!lspProviderSubs[0]) {
+        const srvLegend = capabilities.semanticTokensProvider?.legend;
+        const legend = new SemanticTokensLegend(
+          (srvLegend ? srvLegend.tokenTypes : []) as string[],
+          srvLegend?.tokenModifiers as string[] | undefined
+        );
+        const fullSemMethod = `provide${DOC_WORD}${SEM_TOKENS}`;
+        lspProviderSubs.push(
+          registerLangProvider(
+            `!#${SEM_TOKENS}`,
+            {
+              [fullSemMethod]: (document: TextDocument, token: CancellationToken) =>
+                querySem(document, 'full', {}, token),
+              [`${fullSemMethod}Edits`]: (
+                document: TextDocument,
+                previousResultId: string,
+                token: CancellationToken
+              ) => querySem(document, 'full/delta', { previousResultId }, token),
+            },
+            legend
+          ),
+          registerLangProvider(
+            `#Range${SEM_TOKENS}`,
+            (document: TextDocument, range: Range, token: CancellationToken) =>
+              querySem(document, 'range', toRangeParam(range), token),
+            legend
+          ),
+          registerDocProvider('Hover', (rawValue) => {
+            const content = toVsDoc((rawValue as { readonly contents?: unknown })?.contents);
+            return content
+              ? new Hover(content, tryVsRange((rawValue as { readonly range?: unknown }).range))
+              : null;
+          }),
+          ...splitCsv(',Type').map((prefix) =>
+            registerDocProvider(`${prefix}Definition`, (rawValue) =>
+              mapLocationList(
+                isValidUri((rawValue as { readonly uri?: unknown })?.uri) ? [rawValue] : rawValue
+              )
+            )
+          ),
+          registerDocProvider(
+            '#Highlight*',
+            buildListMapper(
+              (hit: LspDocumentHighlight) =>
+                new DocumentHighlight(
+                  toVsRange(hit.range),
+                  shiftEnum(hit.kind ?? 1, 2) as DocumentHighlightKind
+                )
+            )
+          ),
+          registerLangProvider(
+            'Reference*',
+            (
+              document: TextDocument,
+              position: Position,
+              context: ReferenceContext,
+              token: CancellationToken
+            ) => queryDoc(document, 'references', { context, position }, token, mapLocationList)
+          ),
+          registerDocProvider('#Symbol*', buildListMapper(toVsDocSymbol)),
+          registerDocProvider(
+            'CodeLens+',
+            buildListMapper(
+              (lens: { readonly command?: Command; readonly range?: LspRange }) =>
+                new CodeLens(toVsRange(lens.range), lens.command)
+            )
+          ),
+          registerLangProvider(`${WS_WORD}Symbol*`, (query: string, token: CancellationToken) =>
+            requestLsp(
+              `${WS_LOWER}/symbol`,
+              { query },
+              token,
+              buildListMapper((sym: LspSymbolInformation) =>
+                assignProps(
+                  new SymbolInformation(
+                    sym.name,
+                    shiftEnum(sym.kind, 25) as SymbolKind,
+                    sym.containerName ?? '',
+                    toVsLocation(sym.location)
+                  ),
+                  { tags: pickTags<SymbolTag>(sym.tags) }
+                )
+              )
+            )
+          ),
+          registerDocProvider(
+            'CompletionItem*',
+            (rawValue) =>
+              hasArrayProp(rawValue, 'items')
+                ? new CompletionList(
+                    (rawValue.items as readonly LspCompletionItem[]).map((item, i) => {
+                      const te = item.textEdit;
+                      return assignProps(
+                        new CompletionItem(
+                          item.label,
+                          item.kind ? (shiftEnum(item.kind, 24) as CompletionItemKind) : undefined
+                        ),
+                        {
+                          additionalTextEdits: mapEditList(item.additionalTextEdits),
+                          detail: item.detail,
+                          documentation: toVsDoc(item.documentation),
+                          insertText: te?.newText ?? item.insertText,
+                          range: te && toVsRange(te.range),
+                          sortText: `${1e5 + i}`,
+                          tags: pickTags<CompletionItemTag>(item.tags),
+                        }
+                      );
+                    }),
+                    rawValue.isIncomplete as boolean | undefined
+                  )
+                : null,
+            ...'.@:/^'
+          ),
+          registerDocProvider(
+            'SignatureHelp',
+            (rawValue) =>
+              hasArrayProp(rawValue, 'signatures')
+                ? assignProps(new SignatureHelp(), {
+                    activeParameter: toNonNegInt(rawValue.activeParameter),
+                    activeSignature: toNonNegInt(rawValue.activeSignature),
+                    signatures: (rawValue.signatures as readonly LspSignatureInformation[]).map(
+                      (sig) =>
+                        assignProps(new SignatureInformation(sig.label), {
+                          ...sig,
+                          documentation: toVsDoc(sig.documentation),
+                          parameters:
+                            sig.parameters?.map(
+                              (param) =>
+                                new ParameterInformation(
+                                  param.label as string | [number, number],
+                                  toVsDoc(param.documentation)
+                                )
+                            ) ?? [],
+                        })
+                    ),
+                  })
+                : null,
+            ...'(,['
+          ),
+          registerLangProvider(
+            '!InlayHints',
+            (document: TextDocument, range: Range, token: CancellationToken) =>
+              readCfgTuple()[3]
+                ? queryDoc(
+                    document,
+                    'inlayHint',
+                    toRangeParam(range),
+                    token,
+                    buildListMapper((rawHint: LspInlayHint) => {
+                      const pos = toVsPos(rawHint.position);
+                      return assignProps(new InlayHint(pos, rawHint.label), {
+                        ...rawHint,
+                        kind: pickTags<InlayHintKind>([rawHint.kind as number], 2)?.[0],
+                        position: pos,
+                        textEdits: mapEditList(rawHint.textEdits),
+                        tooltip: toVsDoc(rawHint.tooltip),
+                      });
+                    })
+                  )
+                : []
+          ),
+          registerLangProvider('CodeActions', fetchQuickFixes, {
+            providedCodeActionKinds: [QUICK_FIX_KIND],
+          }),
+          registerLangProvider('Rename', {
+            prepareRename: (document: TextDocument, position: Position, token: CancellationToken) =>
+              queryDoc(
+                document,
+                'prepareRename',
+                { position },
+                token,
+                (rawValue) => {
+                  const range =
+                    isRecord(rawValue) && isStr(rawValue.placeholder) && tryVsRange(rawValue.range);
+                  if (!range) {
+                    throw new Error('No rename');
+                  }
+                  return { ...(rawValue as { placeholder: string }), range };
+                },
+                2
+              ),
+            provideRenameEdits: (
+              document: TextDocument,
+              position: Position,
+              newName: string,
+              token: CancellationToken
+            ) => queryDoc(document, 'rename', { newName, position }, token, toVsWorkspaceEdit, 2),
+          })
+        );
+      }
       vsWorkspace.textDocuments.map(syncOpenedDoc);
       inlayHintsEmitter?.fire();
 
-      const serverVer = `v${client.initializeResult.serverInfo?.version ?? '0.1.0'}`;
+      const serverVer = `v${serverInfo?.version ?? '0.1.0'}`;
       setStatus(ICON_CHECK, serverVer);
       logInfo(serverVer);
       return client;
@@ -1595,18 +1584,6 @@ async function restartFromCommand(): Promise<LspClientSession | undefined> {
 }
 
 /**
- * Quotes `arg` safely for `cmd.exe`, PowerShell, or POSIX integrated shells.
- *
- * @param arg      Raw CLI argument text.
- * @param isPwsh   Whether `vscode.env.shell` is PowerShell (`pwsh` / `powershell`).
- */
-function quoteShellArg(arg: string, isPwsh: boolean): string {
-  return /cmd(?:\.exe)?$/i.test(env.shell)
-    ? `"${arg.replace(/"/g, '""')}"`
-    : `'${arg.replace(/'/g, isPwsh ? "''" : "'\x5c''")}'`;
-}
-
-/**
  * Dispatches `corex test` or `corex bench` (`--filter <name> <file>`) inside a reused integrated `Terminal`.
  *
  * @param subCmd      CLI subcommand (`'test'` or `'bench'`).
@@ -1633,17 +1610,24 @@ function runTargetItem(subCmd: string, rawUri?: unknown, rawFilter?: unknown): v
     runnerTerm?.dispose();
     runnerTerm = vsWindow.createTerminal({ cwd, name: COREX_TITLE });
   }
-  const isPwsh = /pwsh|powershell/i.test(env.shell);
+  const { shell } = env;
+  const isPwsh = /pwsh|powershell/i.test(shell);
+  const isCmd = /cmd(?:\.exe)?$/i.test(shell);
+  /** Quotes `arg` safely for `cmd.exe`, PowerShell, or POSIX integrated shells. */
+  function quoteShellArg(arg: string): string {
+    return isCmd
+      ? `"${arg.replace(/"/g, '""')}"`
+      : `'${arg.replace(/'/g, isPwsh ? "''" : "'\x5c''")}'`;
+  }
   runnerTerm.show(true);
   runnerTerm.sendText(
     [
       isPwsh && '&',
-      quoteShellArg(binaryRes.binaryPath, isPwsh),
+      quoteShellArg(binaryRes.binaryPath),
       subCmd,
       isInternalCore && INTERNAL_CORE_FLAG,
-      isStr(rawFilter) &&
-        `--filter ${quoteShellArg(rawFilter.replace(/^"|"$|\\(?=")/g, ''), isPwsh)}`,
-      targetFile && quoteShellArg(targetFile, isPwsh),
+      isStr(rawFilter) && `--filter ${quoteShellArg(rawFilter.replace(/^"|"$|\\(?=")/g, ''))}`,
+      targetFile && quoteShellArg(targetFile),
     ]
       .filter(Boolean)
       .join(' ')
@@ -1700,17 +1684,6 @@ function scanLineTokens<T>(
   return undefined;
 }
 
-/**
- * Creates a single-line `Range` spanning `[colStart, colStart + spanLen)` on `lineIdx`.
- *
- * @param lineIdx    Zero-based line index.
- * @param colStart   Zero-based inclusive start column.
- * @param spanLen    Code-unit span length (`0` when omitted).
- */
-function createLineRange(lineIdx: number, colStart: number, spanLen = 0): Range {
-  return new VsRange(lineIdx, colStart, lineIdx, colStart + spanLen);
-}
-
 /** Schedules a `35 ms` debounced decoration pass across all visible `.cx` editors. */
 function scheduleDecorations(): void {
   armTimer(0, 35, () => {
@@ -1762,7 +1735,7 @@ function scheduleDecorations(): void {
               if (colC && lineIdx - openLine <= 256) {
                 for (let i = numMax(openLine + 1, emitStart); i < lineIdx && i <= visEnd; i += 1) {
                   if (doc.lineAt(i).text[colC] === ' ') {
-                    stripRanges.push(createLineRange(i, colC));
+                    stripRanges.push(new VsRange(i, colC, i, colC));
                   }
                 }
               }
@@ -1779,8 +1752,14 @@ function scheduleDecorations(): void {
               // oxlint-disable-next-line prefer-named-capture-group -- positional group avoids unmangleable group keys under 25 KB bundle budget
               /^\s*(_\s*=\s*(?:[a-z][a-z0-9_]*|_\w+)\s*;)\s*(?=$|\/\/)/.exec(lineText);
             if (discardMatch) {
+              const underCol = lineText.indexOf('_');
               mutedRanges.push(
-                createLineRange(lineIdx, lineText.indexOf('_'), (discardMatch[1] as string).length)
+                new VsRange(
+                  lineIdx,
+                  underCol,
+                  lineIdx,
+                  underCol + (discardMatch[1] as string).length
+                )
               );
             } else {
               scanLineTokens(lineText, colIdx, (tokMatch) => {
@@ -1791,9 +1770,8 @@ function scheduleDecorations(): void {
                 }
                 const dimTok = isEmittable && (tokMatch[5] || tokMatch[6]);
                 if (dimTok) {
-                  mutedRanges.push(
-                    createLineRange(lineIdx, LINE_TOKEN_RX.lastIndex - dimTok.length, dimTok.length)
-                  );
+                  const endCol = LINE_TOKEN_RX.lastIndex;
+                  mutedRanges.push(new VsRange(lineIdx, endCol - dimTok.length, lineIdx, endCol));
                 }
                 return undefined;
               });
@@ -1803,8 +1781,12 @@ function scheduleDecorations(): void {
         prevVisEnd = numMax(prevVisEnd, visEnd);
       }
 
-      editor.setDecorations(editorDecos[0], stripRanges);
-      editor.setDecorations(editorDecos[1], mutedRanges);
+      [stripRanges, mutedRanges].map((ranges, i) =>
+        editor.setDecorations(
+          (editorDecos as readonly TextEditorDecorationType[])[i] as TextEditorDecorationType,
+          ranges
+        )
+      );
     });
   });
 }
@@ -1834,7 +1816,7 @@ function syncCommentSurround(): void {
       regCmd('type', async (args?: { readonly text?: string }) => {
         const ch = args?.text;
         const curEd = activeEd();
-        if (!ch || !/^[*_~]$/.test(ch) || !curEd) {
+        if (!/^[*_~]$/.test(ch ?? '') || !curEd) {
           return execVsCmd('default:type', args);
         }
         const curSels = curEd.selections;
@@ -1890,8 +1872,9 @@ export function activate(context: ExtensionContext): void {
     () => {
       const cfg = readCfgTuple();
       const [client, isFmtOn, lspDetail] = describeServices(lastStatusState?.[1], cfg);
+      const curEd = activeEd();
       const tomlPath = findProjectToml([
-        activeEd()?.document.uri.fsPath ?? '',
+        curEd ? uriFsPath(curEd.document) : '',
         ...getFileWsFolders().map(uriFsPath),
       ]);
       return vsWindow
@@ -1906,7 +1889,7 @@ export function activate(context: ExtensionContext): void {
                 (isFmtOn && (client ? 'LSP' : 'CLI')) || DISABLED_TEXT,
               ],
               ['sparkle', 'Fix Safe Issues', fixAllSafeIssues],
-              ['eye', 'Toggle Inlay Hints', cmdHandlers[4], cfg[3] ? 'On' : 'Off'],
+              ['eye', `Toggle ${INLAY_LABEL}`, cmdHandlers[4], cfg[3] ? 'On' : 'Off'],
               [
                 cfg[2] ? ICON_OFF : ICON_CHECK,
                 `${cfg[2] ? DISABLE_WORD : ENABLE_WORD} ${FMT_WORD}`,
@@ -1961,9 +1944,8 @@ export function activate(context: ExtensionContext): void {
     subscribeDidEvent<{
       readonly contentChanges: readonly { readonly range: Range; readonly text: string }[];
       readonly document: TextDocument;
-    }>('~#', (ev) => {
-      const doc = ev.document;
-      if (ev.contentChanges[0]) {
+    }>('~#', ({ contentChanges, document: doc }) => {
+      if (contentChanges[0]) {
         scheduleDecorations();
         withRunningDoc(doc, (client, uri) => {
           pullResultIds.delete(uri);
@@ -1975,7 +1957,7 @@ export function activate(context: ExtensionContext): void {
               'didChange',
               uri,
               {
-                contentChanges: ev.contentChanges.map((ch) => ({
+                contentChanges: contentChanges.map((ch) => ({
                   ...toRangeParam(ch.range),
                   text: ch.text,
                 })),
@@ -1988,6 +1970,23 @@ export function activate(context: ExtensionContext): void {
             closeTrackedDoc(doc);
           }
         });
+      }
+    }),
+    vsWorkspace.onWillRenameFiles((renameEvent) => {
+      const files = renameEvent.files.flatMap((entry): LspFileRename[] => {
+        const oldUri = validFileUri(entry.oldUri);
+        const newUri = validFileUri(entry.newUri);
+        return oldUri && newUri ? [{ newUri, oldUri }] : [];
+      });
+      if (files[0]) {
+        renameEvent.waitUntil(
+          requestLsp(
+            `${WS_LOWER}/willRenameFiles`,
+            { files } satisfies WillRenameFilesParams,
+            renameEvent.token,
+            toVsWorkspaceEdit
+          )
+        );
       }
     }),
     subscribeDidEvent<TextDocument>('Save#', (document) =>
