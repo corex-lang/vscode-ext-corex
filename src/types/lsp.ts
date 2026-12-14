@@ -362,6 +362,8 @@ export interface LspDiagnostic {
 export interface LspPublishDiagnosticsParams {
   /** Current diagnostics for `uri`. */
   readonly diagnostics: readonly LspDiagnostic[];
+  /** Optional `0`-reference local/parameter binder spans for muted dimming. */
+  readonly unusedRanges?: readonly LspRange[];
   /** Target `file://` document URI. */
   readonly uri: string;
   /** Optional buffer version corresponding to `diagnostics`. */
@@ -376,6 +378,8 @@ export interface LspFullDocumentDiagnosticReport {
   readonly kind: 'full';
   /** Optional 32-hex `Fingerprint128` cache token. */
   readonly resultId?: string;
+  /** Optional `0`-reference local/parameter binder spans for muted dimming. */
+  readonly unusedRanges?: readonly LspRange[];
 }
 
 /** Unchanged pull-diagnostic report (`kind: 'unchanged'`) from `textDocument/diagnostic`. */

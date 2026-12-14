@@ -1217,6 +1217,53 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     expect(mockState.providers.documentFormatting).toHaveLength(0);
   }, 45_000);
 
+  it('renders LaTeX math in hover without dimming inline subscripts and dims only 0-use _foo bindings', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const mathUnusedPath = path.join(workspaceDir, 'src', 'math_unused.cx');
+    const mathUnusedText = [
+      '/| Computes element $x_i$ in $O(1)$ time.',
+      'pub fn probe_math(_unused_param: i32, active: i32): i32 {',
+      '    let _old_a0: i32 = active + 1;',
+      '    let _unused_local: i32 = _old_a0 * 2;',
+      '    return _old_a0;',
+      '}',
+      '',
+    ].join('\n');
+    await writeFile(mathUnusedPath, mathUnusedText, 'utf8');
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([workspaceDir]);
+    setWorkspaceConfig({ executablePath: getLiveBinaryPath(), 'lsp.enable': true });
+
+    const mathUnusedDoc = openMockDocument({ fsPath: mathUnusedPath, text: mathUnusedText });
+    const mathEditor = openMockTextEditor(mathUnusedDoc);
+
+    activate(createMockExtensionContext());
+    await waitUntil(() => {
+      const [, liveMuted] = getMockState().decorationTypes;
+      return liveMuted !== undefined && mathEditor.getDecorations(liveMuted).length === 2;
+    }, 'live LSP unusedRanges decorations for _unused_param and _unused_local');
+
+    const [, liveMutedDeco] = getMockState().decorationTypes;
+    expect(liveMutedDeco && mathEditor.getDecorations(liveMutedDeco)).toEqual([
+      new Range(1, 18, 1, 31),
+      new Range(3, 8, 3, 21),
+    ]);
+
+    const mathHover = await (getMockState().providers.hover[0] as HoverProviderHandle).provideHover(
+      mathUnusedDoc,
+      new Position(1, 8),
+      createMockCancelToken().token
+    );
+    const mathHoverMd = (mathHover?.contents as MockMarkdownString | undefined)?.value ?? '';
+    expect(mathHoverMd).toContain('<i>x</i><sub><i>i</i></sub>');
+    expect(mathHoverMd).toContain('<i>O</i>(1)');
+    expect(mathHoverMd).not.toContain('</i><sub><span');
+    expect(mathHoverMd).toContain('\n<sub><span style="color:var(--vscode-');
+
+    await deactivate();
+  }, 45_000);
+
   it('evicts VFS tracking on oversized > 16 MiB didChange and re-synchronizes via didOpen on next small edit', async () => {
     const binaryPath = getLiveBinaryPath();
     const workspaceDir = await makeTempWorkspace();
@@ -1398,12 +1445,12 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       [
         'pub fn edge_cases() {', // 0
         '    let trailing_sp = "   ', // 1: trailing spaces -> NOT multiline
-        '    let _dim_after_sp = 1;', // 2: `_dim_after_sp` at [8, 21)
+        '    let after_sp = 1_u8;', // 2: `_u8` at [20, 23)
         '    ";', // 3: does NOT pair with line 1
-        '    let esc_brace = f"escaped {{ _not_dimmed"', // 4: `{{` + closing `"` at EOL -> NOT multiline
-        '    let _dim_after_esc = 2;', // 5: `_dim_after_esc` at [8, 22)
-        '    let nested_brace = f"{Pt { x: 1, label: "}" }} _not_dimmed"', // 6: nested `{…}` at EOL -> NOT multiline
-        '    let _dim_after_nested = 3;', // 7: `_dim_after_nested` at [8, 25)
+        '    let esc_brace = f"escaped {{ 0_u8"', // 4: `{{` + closing `"` at EOL -> NOT multiline
+        '    let after_esc = 2_u16;', // 5: `_u16` at [21, 25)
+        '    let nested_brace = f"{Pt { x: 1, label: "}" }} 0_u8"', // 6: nested `{…}` at EOL -> NOT multiline
+        '    let after_nested = 3_u32;', // 7: `_u32` at [24, 28)
         '    let ok_multi = "', // 8: opens genuine multiline string at EOL
         '      margin_body', // 9: preserved indent past col 4 -> strip guide at col 4
         '    ";', // 10: closes at colC = 4
@@ -1415,35 +1462,35 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
 
     expect(cxEditor.getDecorations(stripDeco)).toEqual([new Range(9, 4, 9, 4)]);
     expect(cxEditor.getDecorations(mutedDeco)).toEqual([
-      new Range(2, 8, 2, 21),
-      new Range(5, 8, 5, 22),
-      new Range(7, 8, 7, 25),
+      new Range(2, 20, 2, 23),
+      new Range(5, 21, 5, 25),
+      new Range(7, 24, 7, 28),
     ]);
 
     // Verify non-backtracking O(n) decoration scan on 4000-quote unclosed f"{ adversarial lines:
     const redosStart = performance.now();
     changeMockDocument(
       cxDoc,
-      [`f"{${'"'.repeat(4000)}`, `f"{${"'".repeat(4000)}`, 'let _still_dimmed = 0;'].join('\n')
+      [`f"{${'"'.repeat(4000)}`, `f"{${"'".repeat(4000)}`, 'let still_dimmed = 0_u8;'].join('\n')
     );
     await sleep(55);
     expect(performance.now() - redosStart).toBeLessThan(250);
-    expect(cxEditor.getDecorations(mutedDeco)).toEqual([new Range(2, 4, 2, 17)]);
+    expect(cxEditor.getDecorations(mutedDeco)).toEqual([new Range(2, 20, 2, 23)]);
 
     await deactivate();
     expect(stripDeco.isDisposed).toBe(true);
     expect(mutedDeco.isDisposed).toBe(true);
   });
 
-  it('dims pure _ = ident; discards, _unused bindings, and SE-13 numeric type suffixes at 0.58 opacity', async () => {
+  it('dims pure _ = ident; discards and SE-13 numeric type suffixes across ±32-line viewport overscan without regex-dimming used _foo variables', async () => {
     setWorkspaceTrusted(false);
     setWorkspaceFolders([EXT_ROOT]);
 
     const dimSource = [
       '/# Module header with _not_in_mod_doc and 0_u8', // 0
       '/| Item doc with _not_in_item_doc and 1_u32', // 1
-      'pub fn check(_unused_arg: i32, active: i32): i32 {', // 2: `_unused_arg` at [13, 24)
-      '    let _scratch = active + 1;', // 3: `_scratch` at [8, 16)
+      'pub fn check(_unused_arg: i32, active: i32): i32 {', // 2: `_unused_arg` NOT regex-dimmed offline
+      '    let _scratch = active + 1;', // 3: `_scratch` NOT regex-dimmed when used
       '    _ = active;', // 4: `_ = active;` at [4, 15)
       '    _ = _scratch; // trailing _not_in_line_comment 0_u8', // 5: `_ = _scratch;` at [4, 17)
       '    _ = run_side_effect(active);', // 6: side-effecting call -> NOT dimmed
@@ -1451,7 +1498,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       '    let plain_lit = "_not_in_plain 0_u8";', // 8: inside plain string -> NOT dimmed
       '    let raw_lit = r#"raw "_not_in_raw 0_u8" end"#;', // 9: inside raw string -> NOT dimmed
       '    let fmt_lit = f"head {"_not_in_nested"} _not_in_fmt";', // 10: inside f-string -> NOT dimmed
-      '    /* retired _not_in_block 0_u8 */ let _after_block = 0_u8;', // 11: `_after_block` [41, 53), `_u8` [57, 60)
+      '    /* retired _not_in_block 0_u8 */ let _after_block = 0_u8;', // 11: `_u8` [57, 60)
       '    let units = (20_000_usize, 1.5_f64, 0xFF_u32, 100_000, 0x10_f32, 0u8, 0..10_u64, foo_u8);', // 12
       '    return active;', // 13
       '}', // 14
@@ -1476,27 +1523,27 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       throw new Error('Expected mutedDimDecoration.');
     }
 
-    expect(cxEditor.getDecorations(mutedDeco)).toEqual([
-      new Range(2, 13, 2, 24),
-      new Range(3, 8, 3, 16),
+    const expectedStaticDimmed = [
       new Range(4, 4, 4, 15),
       new Range(5, 4, 5, 17),
-      new Range(11, 41, 11, 53),
       new Range(11, 57, 11, 60),
       new Range(12, 23, 12, 29),
       new Range(12, 34, 12, 38),
       new Range(12, 44, 12, 48),
       new Range(12, 70, 12, 72),
       new Range(12, 79, 12, 83),
-    ]);
+    ];
+    expect(cxEditor.getDecorations(mutedDeco)).toEqual(expectedStaticDimmed);
+
+    // Restrict `visibleRanges` to lines `0..4` so lines `11..12` sit just below the bottom viewport edge (`<= +32` overscan):
+    setMockEditorVisibleRanges(cxEditor, [new Range(0, 0, 4, 10)]);
+    await sleep(60);
+    expect(cxEditor.getDecorations(mutedDeco)).toEqual(expectedStaticDimmed);
 
     changeMockDocument(cxDoc, 'pub fn minimal(_only_one: u32) {\n    _ = _only_one;\n}\n');
     await sleep(60);
 
-    expect(cxEditor.getDecorations(mutedDeco)).toEqual([
-      new Range(0, 15, 0, 24),
-      new Range(1, 4, 1, 18),
-    ]);
+    expect(cxEditor.getDecorations(mutedDeco)).toEqual([new Range(1, 4, 1, 18)]);
   });
 
   it('logs request timeouts via onProtocolError and rejects with LSP_SERVER_CANCELED (-32802)', async () => {

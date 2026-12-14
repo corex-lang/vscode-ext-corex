@@ -8,40 +8,6 @@
  * Enforces bounded caches, `75 ms` watcher debouncing, and `<= 4` crash restarts per `60 s`.
  */
 
-import {
-  CodeAction,
-  CodeActionKind,
-  CodeLens,
-  commands,
-  CompletionItem,
-  CompletionList,
-  Diagnostic,
-  DiagnosticRelatedInformation,
-  DocumentHighlight,
-  DocumentSymbol,
-  env,
-  EventEmitter,
-  Hover,
-  InlayHint,
-  languages,
-  Location,
-  MarkdownString,
-  ParameterInformation,
-  Position,
-  Range,
-  Selection,
-  SemanticTokens,
-  SemanticTokensEdit,
-  SemanticTokensEdits,
-  SemanticTokensLegend,
-  SignatureHelp,
-  SignatureInformation,
-  SymbolInformation,
-  TextEdit,
-  ThemeColor,
-  Uri,
-  WorkspaceEdit,
-} from 'vscode';
 import type {
   CancellationToken,
   Command,
@@ -71,6 +37,7 @@ import {
   assignProps,
   COREX_ID,
   COREX_TOML,
+  ErrCtor,
   findProjectToml,
   isInternalCoreEnabled,
   noop,
@@ -123,18 +90,49 @@ import type {
   LspSymbolInformation,
   LspTextEdit,
   LspWorkspaceFolder,
-  WillRenameFilesParams,
 } from '@/types';
 import {
+  CodeAction,
+  CodeActionKind,
+  CodeLens,
+  commands,
+  CompletionItem,
+  CompletionList,
   COREX_TITLE,
+  Diagnostic,
+  DiagnosticRelatedInformation,
   disposeLogger,
+  DocumentHighlight,
+  DocumentSymbol,
+  env,
+  EventEmitter,
+  Hover,
+  InlayHint,
+  languages,
+  Location,
   logError,
   logInfo,
   logTrace,
   logWarn,
+  MarkdownString,
+  ParameterInformation,
+  Position,
+  Range,
+  Selection,
+  SemanticTokens,
+  SemanticTokensEdit,
+  SemanticTokensEdits,
+  SemanticTokensLegend,
   showOutputChannel,
+  SignatureHelp,
+  SignatureInformation,
+  SymbolInformation,
+  TextEdit,
+  ThemeColor,
+  Uri,
   vsWindow,
   vsWorkspace,
+  WorkspaceEdit,
 } from '@/utils/logger';
 
 // ---------------------------------------- TYPES ----------------------------------------
@@ -234,10 +232,10 @@ const DOT_SEP = ' · ';
 
 // ----------------------------------- REGEX PATTERNS ------------------------------------
 
-/** Matches comments, multiline string openers, single-line strings/chars, `_unused`, and numeric `_type` suffixes. */
+/** Matches comments, multiline string openers, single-line strings/chars, and numeric `_type` suffixes. */
 const LINE_TOKEN_RX = new RegExp(
   // oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 25 KB bundle budget
-  /\/(?:[/|#].*|\*.*?(?:\*\/|$))|(?:\b(?:(?:f|b?r)(#*)|b)|(?<![\w"#]))(")$|\b(f(?=#)|b?r)(#*)"|\bf"(?:\\.|[^"\\{]|\{\{|\{(?!\{)(?:@|\{(?:@|[^"{}'])*\}|[^"{}'])*\})*"?|(?:\bb)?(?:@|["'].*)|(_\w+)|\b(?:0(?:[xX][\da-fA-F_]+|[bBoO][\d_]+)(?=_?[iu])|\d[\d_]*(?:(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?=_?f))?)(?<!_)(_?(?:[iu](?:8|16|128|size)|[iuf](?:32|64)))\b|\w+/.source.replace(
+  /\/(?:[/|#].*|\*.*?(?:\*\/|$))|(?:\b(?:(?:f|b?r)(#*)|b)|(?<![\w"#]))(")$|\b(?:f(?=#)|b?r)(#*)"|\bf"(?:\\.|[^"\\{]|\{\{|\{(?!\{)(?:@|\{(?:@|[^"{}'])*\}|[^"{}'])*\})*"?|(?:\bb)?(?:@|["'].*)|\b(?:0(?:[xX][\da-fA-F_]+|[bBoO][\d_]+)(?=_?[iu])|\d[\d_]*(?:(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?=_?f))?)(?<!_)(_?(?:[iu](?:8|16|128|size)|[iuf](?:32|64)))\b|\w+/.source.replace(
     /@/g,
     /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/.source
   ),
@@ -296,6 +294,9 @@ const openDocVersions = new Map<string, number>();
 
 /** Bounded LRU map (`<= 512`) of `previousResultId` tokens for `textDocument/diagnostic`. */
 const pullResultIds = new Map<string, string>();
+
+/** Bounded LRU map (`<= 512`) of `0`-reference binder `Range`s from `corex lsp`. */
+const unusedDocRanges = new Map<string, readonly Range[]>();
 
 /** Coalesced watched file events awaiting the `75 ms` debounce flush. */
 const pendingWatchedEvents = new Map<string, LspFileChangeType>();
@@ -524,7 +525,7 @@ function buildCmdLink(label: string, cmdIdx: number): string {
  * @param detail   Optional secondary state suffix.
  * @param links    Optional Markdown action links.
  */
-function renderSvcRow(glyph: StatusIcon, title: string, detail = '', links?: string): string {
+function renderSvcRow(glyph: StatusIcon, title: string, detail?: string, links?: string): string {
   const head = wrapThemeSpan(
     `$(${glyph}) **${title}${detail ? `:** ${detail}` : '**'}`,
     glyph === ICON_ERR || glyph === ICON_WARN ? diagFg(glyph === ICON_ERR) : ''
@@ -559,7 +560,7 @@ function describeServices(
     (!isWsTrusted() && UNTRUSTED_WORD) ||
       (client && `PID ${client.pid}`) ||
       (isManuallyStopped && STOPPED_WORD) ||
-      (cfg[1] && (summary ?? STOPPED_WORD)) ||
+      (cfg[1] && (summary || STOPPED_WORD)) ||
       DISABLED_TEXT,
   ];
 }
@@ -602,7 +603,11 @@ function setStatus(icon: StatusIcon, summary: string): void {
           ([DISABLED_TEXT, ''] as const)[fIdx],
           buildCmdLink(([ENABLE_WORD, DISABLE_WORD] as const)[fIdx], 5)
         );
-  const pillIcon = isSpecial ? icon : ([ICON_OFF, ICON_CHECK, 'check-all'] as const)[cIdx + fIdx];
+  const pillIcon = isSpecial
+    ? icon
+    : ([ICON_OFF, ICON_CHECK, `${ICON_CHECK}-all` as StatusIcon] as const)[
+        (cIdx + fIdx) as 0 | 1 | 2
+      ];
   assignProps((statusBarItem ??= vsWindow.createStatusBarItem(2 as StatusBarAlignment, 100)), {
     backgroundColor: isFault ? new VsColor(`statusBarItem.${icon}Background`) : undefined,
     command: COREX_CMDS[3],
@@ -735,12 +740,12 @@ function toVsDocSymbol(rawSym: LspDocumentSymbol): DocumentSymbol {
   return assignProps(
     new DocumentSymbol(
       rawSym.name,
-      rawSym.detail ?? '',
+      rawSym.detail || '',
       shiftEnum(rawSym.kind, 25) as SymbolKind,
       toVsRange(rawSym.range),
       toVsRange(rawSym.selectionRange)
     ),
-    { children: rawSym.children?.map(toVsDocSymbol) ?? [], tags: pickTags<SymbolTag>(rawSym.tags) }
+    { children: rawSym.children?.map(toVsDocSymbol) || [], tags: pickTags<SymbolTag>(rawSym.tags) }
   );
 }
 
@@ -758,7 +763,7 @@ function toVsDoc(docVal: unknown): string | MarkdownString | undefined {
     ? mkHtmlMd(
         rawMd
           .replace(/[⚠✗] [^\n •<]+/g, (hit) => wrapThemeSpan(hit, diagFg(hit[0] === '✗')))
-          .replace(/(?<=<sub>)[\s\S]*?(?=<\/sub>)/g, (hit) => wrapThemeSpan(hit))
+          .replace(/(?<=\n<sub>)[\s\S]*?(?=<\/sub>)/g, (hit) => wrapThemeSpan(hit))
       )
     : rawMd;
 }
@@ -769,7 +774,7 @@ function toVsDoc(docVal: unknown): string | MarkdownString | undefined {
  * @param rawEdit   Untrusted workspace edit object.
  */
 function toVsWorkspaceEdit(rawEdit: unknown): WorkspaceEdit | undefined {
-  const { changes = {} } = isRecord(rawEdit) ? rawEdit : { changes: null };
+  const changes = isRecord(rawEdit) ? (rawEdit.changes ?? {}) : null;
   if (!isRecord(changes)) {
     return undefined;
   }
@@ -781,6 +786,168 @@ function toVsWorkspaceEdit(rawEdit: unknown): WorkspaceEdit | undefined {
     }
   }
   return edit;
+}
+
+// --------------------- Editor Decorations ---------------------
+
+/**
+ * Scans `LINE_TOKEN_RX` tokens on `lineText` from `startCol`, skipping `r#"…"#` / `f#"…"#` bodies.
+ *
+ * @param lineText   Single source line without line terminators.
+ * @param startCol   Zero-based starting UTF-16 column.
+ * @param visit      Callback returning a non-`undefined` stop result when matched.
+ */
+function scanLineTokens<T>(
+  lineText: string,
+  startCol: number,
+  visit: (tokMatch: RegExpExecArray) => T | undefined
+): T | undefined {
+  LINE_TOKEN_RX.lastIndex = startCol;
+  let tokMatch: RegExpExecArray | null = null;
+  // oxlint-disable-next-line no-cond-assign -- idiomatic non-backtracking RegExp.exec scanner loop
+  while ((tokMatch = LINE_TOKEN_RX.exec(lineText))) {
+    if (tokMatch[3] !== undefined) {
+      const closeIdx = lineText.indexOf(`"${tokMatch[3]}`, LINE_TOKEN_RX.lastIndex);
+      LINE_TOKEN_RX.lastIndex = closeIdx === -1 ? 1e9 : closeIdx + 1 + tokMatch[3].length;
+    } else {
+      const hit = visit(tokMatch);
+      if (hit !== undefined) {
+        return hit;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Schedules a `35 ms` debounced decoration pass across all visible `.cx` editors (`±32`-line viewport overscan). */
+function scheduleDecorations(): void {
+  armTimer(0, 35, () => {
+    const editors = vsWindow.visibleTextEditors;
+    (editors[0] ? editors : [activeEd()]).map((editor) => {
+      if (!isCxEd(editor)) {
+        return;
+      }
+      const doc = editor.document;
+      editorDecos ??= [
+        {
+          borderColor: new VsColor('editorIndentGuide.activeBackground1'),
+          borderStyle: 'solid',
+          borderWidth: '0 0 0 1px',
+        },
+        { opacity: '0.58' },
+      ].map((options) => vsWindow.createTextEditorDecorationType(options)) as unknown as [
+        TextEditorDecorationType,
+        TextEditorDecorationType,
+      ];
+
+      const stripRanges: Range[] = [];
+      const mutedRanges: Range[] = [...(unusedDocRanges.get(`${doc.uri}`) || [])];
+      const lastDocLine = doc.lineCount - 1;
+      let prevVisEnd = -1;
+      let scannedCount = 0;
+
+      for (const visibleRange of editor.visibleRanges) {
+        const startLine = visibleRange.start.line;
+        const visEnd = numMin(lastDocLine, visibleRange.end.line + 32);
+        const emitStart = numMax(startLine - 32, prevVisEnd + 1);
+        const scanEnd = numMin(lastDocLine, visEnd + 224);
+        let openLine = -1;
+        let openHashes = '';
+
+        for (
+          let lineIdx = numMax(0, startLine - 256);
+          lineIdx <= scanEnd && scannedCount < 4096;
+          lineIdx += 1
+        ) {
+          scannedCount += 1;
+          const lineText = doc.lineAt(lineIdx).text;
+          let colIdx = 0;
+
+          if (openLine >= 0) {
+            // oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 25 KB bundle budget
+            const closeMatch = /^( *)"(#*)(?!\w)/.exec(lineText);
+            if (closeMatch?.[2] === openHashes) {
+              const colC = (closeMatch[1] as string).length;
+              if (colC && lineIdx - openLine <= 256) {
+                for (let i = numMax(openLine + 1, emitStart); i < lineIdx && i <= visEnd; i += 1) {
+                  if (doc.lineAt(i).text[colC] === ' ') {
+                    stripRanges.push(new VsRange(i, colC, i, colC));
+                  }
+                }
+              }
+              openLine = -1;
+              colIdx = closeMatch[0].length;
+            }
+          }
+
+          if (openLine < 0) {
+            const isEmittable = lineIdx >= emitStart && lineIdx <= visEnd;
+            const discardMatch =
+              !colIdx &&
+              isEmittable &&
+              /(?<=^\s*)_\s*=\s*(?:[a-z][a-z\d_]*|_\w+)\s*;(?=\s*(?:$|\/\/))/.exec(lineText);
+            if (discardMatch) {
+              mutedRanges.push(
+                new VsRange(
+                  lineIdx,
+                  discardMatch.index,
+                  lineIdx,
+                  discardMatch.index + discardMatch[0].length
+                )
+              );
+            } else {
+              scanLineTokens(lineText, colIdx, (tokMatch) => {
+                if (tokMatch[2]) {
+                  openLine = lineIdx;
+                  openHashes = tokMatch[1] || '';
+                  return 1;
+                }
+                const dimTok = isEmittable && tokMatch[4];
+                if (dimTok) {
+                  const endCol = LINE_TOKEN_RX.lastIndex;
+                  mutedRanges.push(new VsRange(lineIdx, endCol - dimTok.length, lineIdx, endCol));
+                }
+                return undefined;
+              });
+            }
+          }
+        }
+        prevVisEnd = numMax(prevVisEnd, visEnd);
+      }
+
+      [stripRanges, mutedRanges].map((ranges, i) =>
+        editor.setDecorations(
+          (editorDecos as readonly TextEditorDecorationType[])[i] as TextEditorDecorationType,
+          ranges
+        )
+      );
+    });
+  });
+}
+
+/**
+ * Applies push or pull diagnostic payloads (including optional `unusedRanges`) onto `canonicalUri`.
+ *
+ * @param canonicalUri   Canonical `file://` URI string.
+ * @param payload        Push `publishDiagnostics` or pull `full` diagnostic report record.
+ */
+function applyDocDiagnostics(
+  canonicalUri: string,
+  payload: {
+    readonly diagnostics?: readonly LspDiagnostic[];
+    readonly items?: unknown;
+    readonly unusedRanges?: unknown;
+  }
+): void {
+  diagnosticCollection?.set(
+    parseUri(canonicalUri),
+    toVsDiagnostics((payload.diagnostics || payload.items) as readonly LspDiagnostic[])
+  );
+  const unused = payload.unusedRanges;
+  if (isArray(unused)) {
+    putBounded(unusedDocRanges, canonicalUri, (unused as readonly LspRange[]).map(toVsRange));
+    scheduleDecorations();
+  }
 }
 
 // --------------------- Diagnostics & Sync ---------------------
@@ -832,6 +999,7 @@ function syncOpenedDoc(document: TextDocument): void {
 function closeTrackedDoc(document: TextDocument): void {
   const uri = `${document.uri}`;
   pullResultIds.delete(uri);
+  unusedDocRanges.delete(uri);
   diagnosticCollection?.delete(document.uri);
   const client = openDocVersions.delete(uri) && getRunningClient();
   if (client) {
@@ -865,7 +1033,7 @@ async function requestLsp<R>(
         errMode > 0 &&
         (!isJsonRpcRequestError(error) || error.code !== LSP_REQUEST_CANCELED)
       ) {
-        throw errMode === 1 ? new Error('Busy', { cause: error }) : error;
+        throw errMode === 1 ? new ErrCtor('Busy', { cause: error }) : error;
       }
     }
   }
@@ -885,7 +1053,7 @@ async function requestLsp<R>(
 function queryDoc<R>(
   document: TextDocument,
   subMethod: string,
-  extra: Readonly<Record<string, unknown>>,
+  extra: object | false | undefined,
   token: CancellationToken | undefined,
   mapFn: (rawValue: unknown) => R | null | undefined,
   errMode: QueryErrorMode = 0
@@ -949,10 +1117,7 @@ function refreshSiblingDocs(excludedUri?: string): void {
               putBounded(pullResultIds, uri, report.resultId);
             }
             if (report.kind === 'full' && isArray(report.items)) {
-              diagnosticCollection?.set(
-                parseUri(uri),
-                toVsDiagnostics(report.items as readonly LspDiagnostic[])
-              );
+              applyDocDiagnostics(uri, report);
             }
           }
         })
@@ -991,7 +1156,7 @@ function registerLangProvider(kind: string, provider: unknown, ...extra: unknown
       }),
       ...(typeof provider === 'function'
         ? {
-            [`provide${fullKind}${({ '*': 's', '+': 'es' } as Record<string, string>)[kind.slice(-1)] ?? ''}`]:
+            [`provide${fullKind}${({ '*': 's', '+': 'es' } as Record<string, string>)[kind.at(-1) as string] || ''}`]:
               provider,
           }
         : (provider as Record<string, unknown>)),
@@ -1024,7 +1189,7 @@ function registerDocProvider<R>(
       queryDoc(
         document,
         subMethod,
-        maybeToken ? { position: posOrToken } : {},
+        maybeToken && { position: posOrToken },
         (maybeToken ?? posOrToken) as CancellationToken,
         mapFn
       ),
@@ -1101,8 +1266,8 @@ function syncFormatProviders(): void {
 function querySem(
   document: TextDocument,
   subPath: string,
-  extra: Readonly<Record<string, unknown>>,
-  token: CancellationToken
+  token: CancellationToken,
+  extra?: Readonly<Record<string, unknown>>
 ): Promise<SemanticTokens | SemanticTokensEdits | null> | null {
   return queryDoc(
     document,
@@ -1110,9 +1275,8 @@ function querySem(
     extra,
     token,
     (rawValue) => {
-      const resId = isStr((rawValue as { readonly resultId?: unknown })?.resultId)
-        ? (rawValue as { readonly resultId: string }).resultId
-        : undefined;
+      const rawId = (rawValue as { readonly resultId?: unknown })?.resultId;
+      const resId = isStr(rawId) ? rawId : undefined;
       if (hasArrayProp(rawValue, 'edits')) {
         return new SemanticTokensEdits(
           (rawValue.edits as readonly LspSemanticTokensEdit[]).map(
@@ -1155,12 +1319,15 @@ function showErrorPrompt(
   );
 }
 
-/** Clears open-document tracking maps and diagnostics, returning the previous `activeClient`. */
-function clearSessionTracking(): LspClientSession | undefined {
+/** Clears open-document tracking maps and diagnostics, stopping the previous `activeClient`. */
+function clearSessionTracking(): Promise<void> | undefined {
   const prev = activeClient;
   activeClient = undefined;
-  [openDocVersions, pullResultIds, diagnosticCollection].map((store) => store?.clear());
-  return prev;
+  [openDocVersions, pullResultIds, unusedDocRanges, diagnosticCollection].map((store) =>
+    store?.clear()
+  );
+  scheduleDecorations();
+  return prev?.stop();
 }
 
 /**
@@ -1220,7 +1387,7 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
   curPromise = (async (): Promise<LspClientSession | undefined> => {
     await prevPromise;
     armTimer(1, 0);
-    await clearSessionTracking()?.stop();
+    await clearSessionTracking();
     const cfg = readCfgTuple();
     if (isStale()) {
       return undefined;
@@ -1239,7 +1406,7 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
         setStatus(ICON_WARN, BINARY_NOT_FOUND_MSG);
         logWarn(BINARY_NOT_FOUND_MSG);
       } else {
-        const candidate = binaryRes.configuredCandidate ?? cfg[4];
+        const candidate = binaryRes.configuredCandidate || cfg[4];
         const msg = `Missing ${candidate}`;
         reportErrorStatus(msg);
         if (lastMissingKey !== candidate) {
@@ -1282,12 +1449,11 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
         onProtocolError: logWarn,
         onPublishDiagnostics: (params: LspPublishDiagnosticsParams) => {
           if (activeClient === client) {
-            const targetUri = parseUri(params.uri);
-            const canonicalUri = `${targetUri}`;
+            const canonicalUri = `${parseUri(params.uri)}`;
             pullResultIds.delete(canonicalUri);
             const knownVer = openDocVersions.get(canonicalUri) as number;
             if ((params.version ?? knownVer) >= knownVer) {
-              diagnosticCollection?.set(targetUri, toVsDiagnostics(params.diagnostics));
+              applyDocDiagnostics(canonicalUri, params);
             }
           }
         },
@@ -1316,19 +1482,19 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
             `!#${SEM_TOKENS}`,
             {
               [fullSemMethod]: (document: TextDocument, token: CancellationToken) =>
-                querySem(document, 'full', {}, token),
+                querySem(document, 'full', token),
               [`${fullSemMethod}Edits`]: (
                 document: TextDocument,
                 previousResultId: string,
                 token: CancellationToken
-              ) => querySem(document, 'full/delta', { previousResultId }, token),
+              ) => querySem(document, 'full/delta', token, { previousResultId }),
             },
             legend
           ),
           registerLangProvider(
             `#Range${SEM_TOKENS}`,
             (document: TextDocument, range: Range, token: CancellationToken) =>
-              querySem(document, 'range', toRangeParam(range), token),
+              querySem(document, 'range', token, toRangeParam(range)),
             legend
           ),
           registerDocProvider('Hover', (rawValue) => {
@@ -1381,7 +1547,7 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
                   new SymbolInformation(
                     sym.name,
                     shiftEnum(sym.kind, 25) as SymbolKind,
-                    sym.containerName ?? '',
+                    sym.containerName || '',
                     toVsLocation(sym.location)
                   ),
                   { tags: pickTags<SymbolTag>(sym.tags) }
@@ -1436,7 +1602,7 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
                                   param.label as string | [number, number],
                                   toVsDoc(param.documentation)
                                 )
-                            ) ?? [],
+                            ) || [],
                         })
                     ),
                   })
@@ -1479,7 +1645,7 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
                   const range =
                     isRecord(rawValue) && isStr(rawValue.placeholder) && tryVsRange(rawValue.range);
                   if (!range) {
-                    throw new Error('No rename');
+                    throw new ErrCtor('No rename');
                   }
                   return { ...(rawValue as { placeholder: string }), range };
                 },
@@ -1497,7 +1663,7 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
       vsWorkspace.textDocuments.map(syncOpenedDoc);
       inlayHintsEmitter?.fire();
 
-      const serverVer = `v${serverInfo?.version ?? '0.1.0'}`;
+      const serverVer = `v${serverInfo?.version || '0.1.0'}`;
       setStatus(ICON_CHECK, serverVer);
       logInfo(serverVer);
       return client;
@@ -1522,34 +1688,32 @@ function updateCorexBool(idx: 1 | 2 | 3, nextVal = !readCfgTuple()[idx]): Thenab
 }
 
 /**
- * Encodes `edit.range` into monotonic `[startKey, endKey]` integer coordinates (`character < 10^8`).
+ * Encodes `pos` into a monotonic integer coordinate (`character < 10^8`).
  *
- * @param edit   Candidate VS Code `TextEdit`.
+ * @param pos   Zero-based `Position`.
  */
-function editSpanKeys({ range }: TextEdit): readonly [number, number] {
-  return [range.start, range.end].map((pos) => pos.line * 1e8 + charCol(pos)) as unknown as [
-    number,
-    number,
-  ];
+function posKey(pos: Position): number {
+  return pos.line * 1e8 + charCol(pos);
 }
 
 /** Applies all non-overlapping `isPreferred` (`MachineApplicable`) quick-fix edits in the active `.cx` editor. */
 async function fixAllSafeIssues(): Promise<boolean> {
   const doc = activeEd()?.document;
-  const actions = doc && (await fetchQuickFixes(doc, new VsRange(0, 0, doc.lineCount, 0)));
   const merged = new VsWsEdit();
-  for (const item of actions ?? []) {
+  for (const item of (doc && (await fetchQuickFixes(doc, new VsRange(0, 0, doc.lineCount, 0)))) ||
+    []) {
     for (const [uri, nextEdits] of (item.isPreferred && item.edit?.entries()) || []) {
       const prevEdits = merged.get(uri);
       if (
         nextEdits[0] &&
-        !nextEdits.some((editA) => {
-          const [startA, endA] = editSpanKeys(editA);
-          return prevEdits.some((editB) => {
-            const [startB, endB] = editSpanKeys(editB);
-            return (startA < endB && startB < endA) || startA === startB;
-          });
-        })
+        !nextEdits.some(({ range: rangeA }) =>
+          prevEdits.some(
+            ({ range: rangeB }) =>
+              (posKey(rangeA.start) < posKey(rangeB.end) &&
+                posKey(rangeB.start) < posKey(rangeA.end)) ||
+              posKey(rangeA.start) === posKey(rangeB.start)
+          )
+        )
       ) {
         merged.set(uri, [...prevEdits, ...nextEdits]);
       }
@@ -1574,13 +1738,13 @@ function ensureTrustedToRun(): boolean {
 
 /** Starts or restarts `corex lsp` on user command, warning if the workspace is untrusted. */
 async function restartFromCommand(): Promise<LspClientSession | undefined> {
-  if (!ensureTrustedToRun()) {
-    return undefined;
+  if (ensureTrustedToRun()) {
+    if (!readCfgTuple()[1]) {
+      await updateCorexBool(1, true);
+    }
+    return reconcileSession(1);
   }
-  if (!readCfgTuple()[1]) {
-    await updateCorexBool(1, true);
-  }
-  return reconcileSession(1);
+  return undefined;
 }
 
 /**
@@ -1652,152 +1816,16 @@ function subscribeDidEvent<T>(
   ]?.(listener) as Disposable;
 }
 
-// --------------------- Editor Decorations ---------------------
-
-/**
- * Scans `LINE_TOKEN_RX` tokens on `lineText` from `startCol`, skipping `r#"…"#` / `f#"…"#` bodies.
- *
- * @param lineText   Single source line without line terminators.
- * @param startCol   Zero-based starting UTF-16 column.
- * @param visit      Callback returning a non-`undefined` stop result when matched.
- */
-function scanLineTokens<T>(
-  lineText: string,
-  startCol: number,
-  visit: (tokMatch: RegExpExecArray) => T | undefined
-): T | undefined {
-  LINE_TOKEN_RX.lastIndex = startCol;
-  let tokMatch: RegExpExecArray | null = null;
-  // oxlint-disable-next-line no-cond-assign -- idiomatic non-backtracking RegExp.exec scanner loop
-  while ((tokMatch = LINE_TOKEN_RX.exec(lineText))) {
-    if (tokMatch[3]) {
-      const closeDelim = `"${tokMatch[4]}`;
-      const closeIdx = lineText.indexOf(closeDelim, LINE_TOKEN_RX.lastIndex);
-      LINE_TOKEN_RX.lastIndex = closeIdx === -1 ? 1e9 : closeIdx + closeDelim.length;
-    } else {
-      const hit = visit(tokMatch);
-      if (hit !== undefined) {
-        return hit;
-      }
-    }
-  }
-  return undefined;
-}
-
-/** Schedules a `35 ms` debounced decoration pass across all visible `.cx` editors. */
-function scheduleDecorations(): void {
-  armTimer(0, 35, () => {
-    const editors = vsWindow.visibleTextEditors;
-    (editors[0] ? editors : [activeEd()]).map((editor) => {
-      if (!isCxEd(editor)) {
-        return;
-      }
-      const doc = editor.document;
-      editorDecos ??= [
-        {
-          borderColor: new VsColor('editorIndentGuide.activeBackground1'),
-          borderStyle: 'solid',
-          borderWidth: '0 0 0 1px',
-        },
-        { opacity: '0.58' },
-      ].map((options) => vsWindow.createTextEditorDecorationType(options)) as unknown as [
-        TextEditorDecorationType,
-        TextEditorDecorationType,
-      ];
-
-      const stripRanges: Range[] = [];
-      const mutedRanges: Range[] = [];
-      const lastDocLine = doc.lineCount - 1;
-      let prevVisEnd = -1;
-      let scannedCount = 0;
-
-      for (const visibleRange of editor.visibleRanges) {
-        const visEnd = numMin(lastDocLine, visibleRange.end.line);
-        const emitStart = numMax(visibleRange.start.line, prevVisEnd + 1);
-        const scanEnd = numMin(lastDocLine, visEnd + 256);
-        let openLine = -1;
-        let openHashes = '';
-
-        for (
-          let lineIdx = numMax(0, visibleRange.start.line - 256);
-          lineIdx <= scanEnd && scannedCount < 4096;
-          lineIdx += 1
-        ) {
-          scannedCount += 1;
-          const lineText = doc.lineAt(lineIdx).text;
-          let colIdx = 0;
-
-          if (openLine >= 0) {
-            // oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 25 KB bundle budget
-            const closeMatch = /^( *)"(#*)(?!\w)/.exec(lineText);
-            if (closeMatch?.[2] === openHashes) {
-              const colC = (closeMatch[1] as string).length;
-              if (colC && lineIdx - openLine <= 256) {
-                for (let i = numMax(openLine + 1, emitStart); i < lineIdx && i <= visEnd; i += 1) {
-                  if (doc.lineAt(i).text[colC] === ' ') {
-                    stripRanges.push(new VsRange(i, colC, i, colC));
-                  }
-                }
-              }
-              openLine = -1;
-              colIdx = closeMatch[0].length;
-            }
-          }
-
-          if (openLine < 0) {
-            const isEmittable = lineIdx >= emitStart && lineIdx <= visEnd;
-            const discardMatch =
-              !colIdx &&
-              isEmittable &&
-              // oxlint-disable-next-line prefer-named-capture-group -- positional group avoids unmangleable group keys under 25 KB bundle budget
-              /^\s*(_\s*=\s*(?:[a-z][a-z0-9_]*|_\w+)\s*;)\s*(?=$|\/\/)/.exec(lineText);
-            if (discardMatch) {
-              const underCol = lineText.indexOf('_');
-              mutedRanges.push(
-                new VsRange(
-                  lineIdx,
-                  underCol,
-                  lineIdx,
-                  underCol + (discardMatch[1] as string).length
-                )
-              );
-            } else {
-              scanLineTokens(lineText, colIdx, (tokMatch) => {
-                if (tokMatch[2]) {
-                  openLine = lineIdx;
-                  openHashes = tokMatch[1] ?? '';
-                  return 1;
-                }
-                const dimTok = isEmittable && (tokMatch[5] || tokMatch[6]);
-                if (dimTok) {
-                  const endCol = LINE_TOKEN_RX.lastIndex;
-                  mutedRanges.push(new VsRange(lineIdx, endCol - dimTok.length, lineIdx, endCol));
-                }
-                return undefined;
-              });
-            }
-          }
-        }
-        prevVisEnd = numMax(prevVisEnd, visEnd);
-      }
-
-      [stripRanges, mutedRanges].map((ranges, i) =>
-        editor.setDecorations(
-          (editorDecos as readonly TextEditorDecorationType[])[i] as TextEditorDecorationType,
-          ranges
-        )
-      );
-    });
-  });
-}
+// --------------------- Comment Surround -----------------------
 
 /** Arms or disposes the layout-independent `'type'` surround hook for `*`, `_`, and `~` in `.cx` comments. */
 function syncCommentSurround(): void {
   const editor = activeEd();
+  const sels = isCxEd(editor) && editor.selections;
   if (
-    !isCxEd(editor) ||
-    !editor.selections[0] ||
-    !editor.selections.every((sel) => {
+    !sels ||
+    !sels[0] ||
+    !sels.every((sel) => {
       const startPos = sel.start;
       return (
         !sel.isEmpty &&
@@ -1816,7 +1844,7 @@ function syncCommentSurround(): void {
       regCmd('type', async (args?: { readonly text?: string }) => {
         const ch = args?.text;
         const curEd = activeEd();
-        if (!/^[*_~]$/.test(ch ?? '') || !curEd) {
+        if (!ch || !curEd || !/^[*_~]$/.test(ch)) {
           return execVsCmd('default:type', args);
         }
         const curSels = curEd.selections;
@@ -1980,12 +2008,7 @@ export function activate(context: ExtensionContext): void {
       });
       if (files[0]) {
         renameEvent.waitUntil(
-          requestLsp(
-            `${WS_LOWER}/willRenameFiles`,
-            { files } satisfies WillRenameFilesParams,
-            renameEvent.token,
-            toVsWorkspaceEdit
-          )
+          requestLsp(`${WS_LOWER}/willRenameFiles`, { files }, renameEvent.token, toVsWorkspaceEdit)
         );
       }
     }),
@@ -2084,7 +2107,7 @@ export async function deactivate(): Promise<void> {
     lspProviderSubs,
     formatProviderSubs,
     commentTypeSubs,
-    [...(editorDecos ?? []), runnerTerm, statusBarItem, inlayHintsEmitter, diagnosticCollection],
+    [...(editorDecos || []), runnerTerm, statusBarItem, inlayHintsEmitter, diagnosticCollection],
   ].map(disposeList);
   [lastStatusState, editorDecos, runnerTerm, statusBarItem] = [] as undefined[];
   pendingWatchedEvents.clear();

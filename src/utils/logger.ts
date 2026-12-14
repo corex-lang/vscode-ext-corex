@@ -8,8 +8,44 @@
  */
 
 // oxlint-disable-next-line unicorn/prefer-export-from -- value binding avoids esbuild CJS getter re-export overhead
-import { window, workspace } from 'vscode';
+import {
+  CodeAction,
+  CodeActionKind,
+  CodeLens,
+  commands,
+  CompletionItem,
+  CompletionList,
+  Diagnostic,
+  DiagnosticRelatedInformation,
+  DocumentHighlight,
+  DocumentSymbol,
+  env,
+  EventEmitter,
+  Hover,
+  InlayHint,
+  languages,
+  Location,
+  MarkdownString,
+  ParameterInformation,
+  Position,
+  Range,
+  Selection,
+  SemanticTokens,
+  SemanticTokensEdit,
+  SemanticTokensEdits,
+  SemanticTokensLegend,
+  SignatureHelp,
+  SignatureInformation,
+  SymbolInformation,
+  TextEdit,
+  ThemeColor,
+  Uri,
+  window,
+  workspace,
+  WorkspaceEdit,
+} from 'vscode';
 import type { OutputChannel } from 'vscode';
+import { ErrCtor } from '@/binary';
 
 // --------------------------------------- CONSTS ----------------------------------------
 
@@ -21,6 +57,41 @@ export const vsWindow = window;
 
 /** Shared mangleable alias for `vscode.workspace`. */
 export const vsWorkspace = workspace;
+
+export {
+  CodeAction,
+  CodeActionKind,
+  CodeLens,
+  commands,
+  CompletionItem,
+  CompletionList,
+  Diagnostic,
+  DiagnosticRelatedInformation,
+  DocumentHighlight,
+  DocumentSymbol,
+  env,
+  EventEmitter,
+  Hover,
+  InlayHint,
+  languages,
+  Location,
+  MarkdownString,
+  ParameterInformation,
+  Position,
+  Range,
+  Selection,
+  SemanticTokens,
+  SemanticTokensEdit,
+  SemanticTokensEdits,
+  SemanticTokensLegend,
+  SignatureHelp,
+  SignatureInformation,
+  SymbolInformation,
+  TextEdit,
+  ThemeColor,
+  Uri,
+  WorkspaceEdit,
+};
 
 // -------------------------------------- INTERNALS --------------------------------------
 
@@ -41,7 +112,7 @@ function ensureChannel(): OutputChannel {
  * @param maxLength   Maximum UTF-16 code-unit length for `detail`.
  */
 function appendLogLine(glyph: string, message: string, detail?: unknown, maxLength = 4096): void {
-  const errText = detail instanceof Error ? (detail.stack ?? detail.message) : `${detail ?? ''}`;
+  const errText = detail instanceof ErrCtor ? (detail.stack ?? detail.message) : `${detail ?? ''}`;
   ensureChannel().appendLine(
     `[${new Date().toISOString()}] ${glyph} ${message}${
       errText && `\n${errText.length > maxLength ? `${errText.slice(0, maxLength)}…` : errText}`

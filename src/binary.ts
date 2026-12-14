@@ -51,6 +51,9 @@ export const { max: numMax, min: numMin } = Math;
 /** Shared alias binding `Object.assign` to a mangleable identifier. */
 export const assignProps = Object.assign;
 
+/** Shared alias binding `Error` to a mangleable identifier. */
+export const ErrCtor = Error;
+
 /** Canonical path resolver binding `path.resolve`. */
 const resolvePath = rawResolve;
 
@@ -185,7 +188,9 @@ export function isCorexToolchainRoot(
 ): boolean {
   return Boolean(
     statLookup(pathJoin(dirPath, 'core/lib.cx'))?.isFile() &&
-    splitCsv('stage0,compiler').some((sub) => statLookup(pathJoin(dirPath, sub))?.isDirectory())
+    splitCsv(`${BUILD_SUBDIRS[0]},compiler`).some((sub) =>
+      statLookup(pathJoin(dirPath, sub))?.isDirectory()
+    )
   );
 }
 
@@ -224,12 +229,12 @@ export function resolveCorexBinary(
   configuredPath: string,
   probeEnv: BinaryProbeEnv = { workspaceDirs: [] }
 ): BinaryResolutionResult {
-  const env = probeEnv.env ?? process.env;
+  const env = probeEnv.env || process.env;
   const homeDir = probeEnv.homeDir ?? homedir();
-  const { statFn, workspaceDirs } = probeEnv;
+  const { workspaceDirs } = probeEnv;
   const isWindows = probeEnv.platform ? probeEnv.platform === 'win32' : IS_HOST_WIN;
-  const checkStat = statFn ?? statHostPath;
-  const hasPosixBits = !isWindows && (Boolean(statFn) || !IS_HOST_WIN);
+  const checkStat = probeEnv.statFn || statHostPath;
+  const hasPosixBits = !isWindows && (checkStat !== statHostPath || !IS_HOST_WIN);
 
   /** Returns `true` when `filePath` is on Windows and lacks a `.exe`/`.com` extension. */
   function lacksWinExt(filePath: string): boolean {
@@ -262,17 +267,19 @@ export function resolveCorexBinary(
     return null;
   }
 
-  /** Resolves a non-empty `corex.executablePath` setting value. */
-  function resolveConfigured(unquoted: string): BinaryResolutionResult {
+  /** Resolves an explicit `corex.executablePath` override (`~`, `${workspaceFolder}`, bare command, or file path). */
+  function resolveConfigured(rawConfigured: string): BinaryResolutionResult {
     const workspaceRoot = workspaceDirs[0] ? resolvePath(workspaceDirs[0]) : '';
-    const hasTilde = /^~(?:[\\/]|$)/.test(unquoted);
-    if ((hasTilde && !homeDir) || (unquoted.includes(WORKSPACE_FOLDER_TOKEN) && !workspaceRoot)) {
-      return finishProbe(null, SRC_CFG, unquoted);
+    const hasTilde = /^~(?:[\\/]|$)/.test(rawConfigured);
+    if (
+      (hasTilde && !homeDir) ||
+      (rawConfigured.includes(WORKSPACE_FOLDER_TOKEN) && !workspaceRoot)
+    ) {
+      return finishProbe(null, SRC_CFG, rawConfigured);
     }
-    const expanded = (hasTilde ? pathJoin(homeDir, unquoted.slice(2)) : unquoted).replaceAll(
-      WORKSPACE_FOLDER_TOKEN,
-      workspaceRoot
-    );
+    const expanded = (
+      hasTilde ? pathJoin(homeDir, rawConfigured.slice(2)) : rawConfigured
+    ).replaceAll(WORKSPACE_FOLDER_TOKEN, workspaceRoot);
     if (!/[\\/:]/.test(expanded)) {
       return finishProbe(searchPath(expanded), SRC_CFG, expanded);
     }

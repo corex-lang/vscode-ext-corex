@@ -11,6 +11,7 @@
 import { execFile as cpExecFile, spawn as cpSpawn } from 'node:child_process';
 import {
   assignProps,
+  ErrCtor,
   fsAsync,
   getHostTmpdir,
   noop,
@@ -72,11 +73,12 @@ export const clearTimer = clearTimeout;
 /** Shared alias binding `setTimeout` to a mangleable identifier. */
 export const setTimer = setTimeout;
 
-/** Local alias binding `Buffer.allocUnsafe`. */
-const allocUnsafeBuf = Buffer.allocUnsafe;
+/** Local alias binding `Buffer` and `Buffer.allocUnsafe`. */
+const Buf = Buffer;
+const allocUnsafeBuf = Buf.allocUnsafe;
 
 /** Shared UTF-8 byte-length helper bound to `Buffer.byteLength`. */
-export const utf8ByteLen: (text: string) => number = Buffer.byteLength;
+export const utf8ByteLen: (text: string) => number = Buf.byteLength;
 
 /** Shared Node `'utf8'` buffer encoding identifier. */
 const UTF8_BUF_ENC = 'utf8';
@@ -192,7 +194,7 @@ function createRpcError(
   code: number = LSP_REQUEST_CANCELED,
   data?: unknown
 ): JsonRpcRequestError {
-  return assignProps(new Error(message), { code, data, isJsonRpcError: true as const });
+  return assignProps(new ErrCtor(message), { code, data, isJsonRpcError: true as const });
 }
 
 /**
@@ -303,7 +305,7 @@ function packJsonRpc(message: object): readonly [Buffer, string] {
   if (bodyLength > MAX_LSP_CONTENT_LENGTH) {
     throw createRpcError('Payload > 16 MiB', -32_600);
   }
-  return [Buffer.from(`Content-Length: ${bodyLength}\r\n\r\n${jsonText}`), jsonText];
+  return [Buf.from(`Content-Length: ${bodyLength}\r\n\r\n${jsonText}`), jsonText];
 }
 
 /**
@@ -346,7 +348,9 @@ export function hasArrayProp(
  * @param error   Untrusted caught exception.
  */
 export function isJsonRpcRequestError(error: unknown): error is JsonRpcRequestError {
-  return error instanceof Error && Boolean((error as Partial<JsonRpcRequestError>).isJsonRpcError);
+  return (
+    error instanceof ErrCtor && Boolean((error as Partial<JsonRpcRequestError>).isJsonRpcError)
+  );
 }
 
 /**
@@ -375,17 +379,22 @@ export function feedFrameChunk(state: FrameDecoderState, chunk: Buffer): Decoded
   } = state;
 
   const unread = writeOff - readOff;
-  const needed = unread + chunk.length;
-  if (writeOff + chunk.length > rxBuf.length) {
-    const nextBuf =
-      needed > rxBuf.length ? allocUnsafeBuf(numMax(rxBuf.length * 2, needed)) : rxBuf;
-    rxBuf.copy(nextBuf, 0, readOff, writeOff);
-    rxBuf = nextBuf;
+  const chunkLen = chunk.length;
+  const bufLen = rxBuf.length;
+  const needed = unread + chunkLen;
+  if (writeOff + chunkLen > bufLen) {
+    // oxlint-disable-next-line no-multi-assign -- rebinds rxBuf in-place after copying unread slice
+    rxBuf.copy(
+      (rxBuf = needed > bufLen ? allocUnsafeBuf(numMax(bufLen * 2, needed)) : rxBuf),
+      0,
+      readOff,
+      writeOff
+    );
     readOff = 0;
     writeOff = unread;
   }
   chunk.copy(rxBuf, writeOff);
-  writeOff += chunk.length;
+  writeOff += chunkLen;
 
   const events: DecodedFrameEvent[] = [];
   while (readOff < writeOff) {
@@ -458,7 +467,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
   let nextReqId = 0;
   let stderrRem = '';
   let stopPromise: Promise<void> | undefined = undefined;
-  let traceMode: TraceServerMode = options.traceMode ?? OFF_WORD;
+  let traceMode: TraceServerMode = options.traceMode || OFF_WORD;
 
   /** Removes and cleans up timer/cancellation state for `reqId`, optionally rejecting with `err`. */
   function takePending(reqId: JsonRpcId, err?: Error): PendingEntry | undefined {
@@ -614,7 +623,7 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
       isExited = true;
       phase = 3;
       stdin.destroy();
-      rejectAll(new Error(message));
+      rejectAll(new ErrCtor(message));
       if (prevPhase > 0) {
         options.onExit?.(exitCode, signal, prevPhase === 1);
       }
@@ -694,16 +703,16 @@ export async function startLspClient(options: LspClientOptions): Promise<LspClie
     const rawInit = await sendReq(
       'initialize',
       {
-        capabilities: { general: { positionEncodings: [options.positionEncoding ?? UTF16_ENC] } },
+        capabilities: { general: { positionEncodings: [options.positionEncoding || UTF16_ENC] } },
         processId: process.pid,
-        rootUri: options.rootUri ?? firstFolder?.uri ?? null,
+        rootUri: options.rootUri || firstFolder?.uri || null,
         workspaceFolders: firstFolder ? options.workspaceFolders : null,
       },
       undefined,
       15_000
     );
     if (!isRecord(rawInit) || !isRecord(rawInit.capabilities)) {
-      throw new Error('Init');
+      throw new ErrCtor('Init');
     }
     phase = 1;
     sendNotify('initialized', {});
@@ -763,7 +772,7 @@ export function stopLspClient(session: LspClientSession): Promise<void> {
  */
 export function withDocUri(
   uri: string,
-  extra?: Readonly<Record<string, unknown>>,
+  extra?: object | false,
   docFields?: Readonly<Record<string, unknown>>
 ): Readonly<Record<string, unknown>> {
   return { ...extra, textDocument: { ...docFields, uri } };

@@ -1177,6 +1177,8 @@ describe('Strings, recursive {expr=:#06x} interpolation, numbers, and closure vs
     expect(findToken(tokens, ':#04x', 1).leafScope).toBe('storage.type.format.corex');
     expect(findToken(tokens, '=', 3).leafScope).toBe('keyword.operator.debug-eq.corex');
     expect(findToken(tokens, 'addr').leafScope).toBe('variable.other.readwrite.corex');
+    expect(hasScopeMatching(findToken(tokens, 'addr'), 'meta.embedded.line.corex')).toBe(true);
+    expect(hasScopeMatching(findToken(tokens, 'format_tag'), 'source.corex')).toBe(true);
     expect(findToken(tokens, ':?').leafScope).toBe('storage.type.format.corex');
     expect(findToken(tokens, ':#010x').leafScope).toBe('storage.type.format.corex');
     expect(findToken(tokens, ':08b').leafScope).toBe('storage.type.format.corex');
@@ -1185,15 +1187,21 @@ describe('Strings, recursive {expr=:#06x} interpolation, numbers, and closure vs
     expect(findToken(tokens, ':─^10').leafScope).toBe('storage.type.format.corex');
     expect(findToken(tokens, 'self').leafScope).toBe('variable.language.self.corex');
     expect(findToken(tokens, 'true').leafScope).toBe('constant.language.boolean.corex');
-    expect(findToken(tokens, 'f', 0).leafScope).toBe('keyword.operator.prefix.string.corex');
-    expect(findToken(tokens, 'f', 1).leafScope).toBe('keyword.operator.prefix.string.corex');
-    expect(findToken(tokens, 'r', 0).leafScope).toBe('keyword.operator.prefix.string.corex');
-    expect(findToken(tokens, 'r', 1).leafScope).toBe('keyword.operator.prefix.string.corex');
-    expect(findToken(tokens, 'b', 0).leafScope).toBe('keyword.operator.prefix.string.corex');
-    expect(findToken(tokens, 'b', 1).leafScope).toBe('keyword.operator.prefix.string.corex');
-    expect(findToken(tokens, 'b', 2).leafScope).toBe('keyword.operator.prefix.string.corex');
-    expect(findToken(tokens, 'br', 0).leafScope).toBe('keyword.operator.prefix.string.corex');
-    expect(findToken(tokens, 'br', 1).leafScope).toBe('keyword.operator.prefix.string.corex');
+    for (const [prefixLex, occ] of [
+      ['f', 0],
+      ['f', 1],
+      ['r', 0],
+      ['r', 1],
+      ['b', 0],
+      ['b', 1],
+      ['b', 2],
+      ['br', 0],
+      ['br', 1],
+    ] as const) {
+      const prefixTok = findToken(tokens, prefixLex, occ);
+      expect(prefixTok.leafScope).toBe('constant.character.escape.prefix.corex');
+      expect(hasScopeMatching(prefixTok, 'storage.type.string.corex')).toBe(true);
+    }
     expect(findToken(tokens, "'", 0).leafScope).toBe('punctuation.definition.string.begin.corex');
     expect(findToken(tokens, "'", 1).leafScope).toBe('punctuation.definition.string.end.corex');
     expect(findToken(tokens, "'", 2).leafScope).toBe('punctuation.definition.string.begin.corex');
@@ -2099,9 +2107,9 @@ describe('Phase 11.4a surface grammar (DR-26, DR-29, DR-30, DR-31 @soa, DR-32) a
     expect(findToken(tokens, 'as', 0).leafScope).toBe('keyword.control.import.as.corex');
     expect(findToken(tokens, 'File').leafScope).toBe('entity.name.type.corex');
     expect(hasScopeMatching(findToken(tokens, 'MAX_PATH'), 'constant.other.caps.corex')).toBe(true);
-    expect(findToken(tokens, '../').leafScope).toBe('keyword.operator.navigation.relative.corex');
+    expect(findToken(tokens, '../').leafScope).toBe('punctuation.separator.path.relative.corex');
     expect(findToken(tokens, 'MirBody').leafScope).toBe('entity.name.type.corex');
-    expect(findToken(tokens, './').leafScope).toBe('keyword.operator.navigation.relative.corex');
+    expect(findToken(tokens, './').leafScope).toBe('punctuation.separator.path.relative.corex');
     expect(findToken(tokens, 'StatusCode').leafScope).toBe('entity.name.type.corex');
     expect(findToken(tokens, 'NotFound').leafScope).toBe('variable.other.enummember.corex');
     expect(findToken(tokens, 'HttpOk').leafScope).toBe('variable.other.enummember.corex');

@@ -745,7 +745,7 @@
           "name": "string.quoted.byte.raw.corex",
           "begin": "\\b(br)(#*+)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -760,7 +760,7 @@
           "name": "string.quoted.byte.raw.corex",
           "begin": "\\b(br)(#*+)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -775,7 +775,7 @@
           "name": "string.quoted.other.raw.corex",
           "begin": "\\b(r)(#*+)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -790,7 +790,7 @@
           "name": "string.quoted.other.raw.corex",
           "begin": "\\b(r)(#*+)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -805,7 +805,7 @@
           "name": "string.quoted.byte.double.corex",
           "begin": "\\b(b)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" }
           },
           "end": "(\")",
@@ -819,7 +819,7 @@
           "name": "string.quoted.byte.double.corex",
           "begin": "\\b(b)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" }
           },
           "end": "(\")|(?=$)",
@@ -833,7 +833,7 @@
           "name": "string.quoted.single.byte.corex",
           "begin": "\\b(b)(')",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" }
           },
           "end": "(')|(?=$)",
@@ -861,7 +861,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" }
           },
           "end": "(\")",
@@ -878,7 +878,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" }
           },
           "end": "(\")|(?=$)",
@@ -930,7 +930,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(#{8}#++)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -948,7 +948,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(#{8}#++)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -966,7 +966,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(########)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -984,7 +984,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(########)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1002,7 +1002,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(#######)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1020,7 +1020,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(#######)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1038,7 +1038,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(######)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1056,7 +1056,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(######)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1074,7 +1074,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(#####)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1092,7 +1092,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(#####)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1110,7 +1110,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(####)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1128,7 +1128,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(####)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1146,7 +1146,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(###)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1164,7 +1164,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(###)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1182,7 +1182,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(##)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1200,7 +1200,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(##)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1218,7 +1218,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(#)(\")(?=$)",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1236,7 +1236,7 @@
           "name": "string.interpolated.corex",
           "begin": "\\b(f)(#)(\")",
           "beginCaptures": {
-            "1": { "name": "keyword.operator.prefix.string.corex" },
+            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
@@ -1328,6 +1328,7 @@
     },
     "string-interpolation": {
       "name": "meta.interpolation.corex",
+      "contentName": "meta.embedded.line.corex source.corex",
       "begin": "\\{",
       "beginCaptures": {
         "0": { "name": "punctuation.definition.interpolation.begin.corex" }
@@ -1411,7 +1412,7 @@
               "match": "\\.\\*|\\{[ \\t]*\\*[ \\t]*\\}|\\*"
             },
             {
-              "name": "keyword.operator.navigation.relative.corex",
+              "name": "punctuation.separator.path.relative.corex",
               "match": "\\.\\./|\\./"
             },
             {
