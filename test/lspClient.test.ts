@@ -3082,5 +3082,25 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       files: [{ newUri: movedGeomUri, oldUri: geomUri }],
     });
     expect(JSON.stringify(fileMoveEdit)).toContain('"newText":"./math/geom2d"');
+
+    const fixUri = Uri.file(path.join(workspaceDir, 'src', 'fix_save.cx')).toString();
+    notifyTextDocument(session, 'didOpen', fixUri, {
+      languageId: 'corex',
+      text: `// ${'x'.repeat(155)}.\npub fn demo(name: str): str {\n    let _a = f#"static"#;\n    let _b = f#"hi {name}"#;\n    return name;\n}\n`,
+      version: 1,
+    });
+    const fixDiag = await session.request('textDocument/diagnostic', {
+      textDocument: { uri: fixUri },
+    });
+    expect(JSON.stringify(fixDiag)).toContain('W0124/line-too-long');
+    const fixAllActs = await session.request('textDocument/codeAction', {
+      context: { diagnostics: [], only: ['source.fixAll.corex'] },
+      range: { end: { character: 0, line: 6 }, start: { character: 0, line: 0 } },
+      textDocument: { uri: fixUri },
+    });
+    const fixAllJson = JSON.stringify(fixAllActs);
+    expect(fixAllJson).toContain('"kind":"source.fixAll.corex"');
+    expect(fixAllJson).toContain(String.raw`\"static\"`);
+    expect(fixAllJson).toContain(String.raw`f\"hi {name}\"`);
   }, 30_000);
 });

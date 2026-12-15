@@ -1456,8 +1456,8 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
     }
   });
 
-  it('tokenizes all 49 canonical Phase 11.4a lint slugs and W0xxx warning codes cleanly', () => {
-    const all49Rules = [
+  it('tokenizes all 50 canonical Phase 11.4a lint slugs and W0xxx warning codes cleanly', () => {
+    const all50Rules = [
       ['W0002', 'unused-suppression'],
       ['W0003', 'missing-suppression-reason'],
       ['W0004', 'prefer-expect-over-allow'],
@@ -1470,6 +1470,7 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       ['W0121', 'needless-raw-string-hashes'],
       ['W0122', 'ungrouped-numeric-literal'],
       ['W0123', 'non-upper-hex-literal'],
+      ['W0124', 'line-too-long'],
       ['W0201', 'non-canonical-case'],
       ['W0202', 'non-idiomatic-syntax'],
       ['W0203', 'single-char-ident'],
@@ -1509,17 +1510,17 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       ['W0501', 'inlining-budget-exceeded'],
     ] as const;
 
-    expect(all49Rules).toHaveLength(49);
+    expect(all50Rules).toHaveLength(50);
     const catalogLines: string[] = [];
-    for (const [code, slug] of all49Rules) {
+    for (const [code, slug] of all50Rules) {
       catalogLines.push(`@expect(${code}, ${slug}, reason: "catalog parity")`);
     }
     catalogLines.push('pub fn catalog_anchor() {}');
 
     const tokens = tokenizeNonWhitespace(getCorexGrammar(), catalogLines.join('\n'));
-    assertStrictCorexScopeInvariants('phase114a-all-49-rules', tokens);
+    assertStrictCorexScopeInvariants('phase114a-all-50-rules', tokens);
 
-    for (const [code, slug] of all49Rules) {
+    for (const [code, slug] of all50Rules) {
       expect(findToken(tokens, code).leafScope).toBe('constant.other.lint-code.corex');
       expect(findToken(tokens, slug).leafScope).toBe('support.constant.lint-rule.corex');
     }

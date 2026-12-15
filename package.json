@@ -263,6 +263,9 @@
     },
     "configurationDefaults": {
       "[corex]": {
+        "editor.codeActionsOnSave": {
+          "source.fixAll.corex": "explicit"
+        },
         "editor.insertSpaces": true,
         "editor.semanticHighlighting.enabled": true,
         "editor.tabSize": 4,

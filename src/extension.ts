@@ -161,6 +161,7 @@ const vsLangs = languages;
 const regCmd = commands.registerCommand;
 const execVsCmd = commands.executeCommand;
 const QUICK_FIX_KIND = CodeActionKind.QuickFix;
+const FIX_ALL_COREX_KIND = CodeActionKind.SourceFixAll.append(COREX_ID);
 
 /** Shared status-bar Codicons, provider names, and common UI labels. */
 const [
@@ -1065,30 +1066,30 @@ function queryDoc<R>(
 }
 
 /**
- * Queries `textDocument/codeAction` for `QuickFix` actions over `range` and maps them to `CodeAction[]`.
+ * Queries `textDocument/codeAction` for `QuickFix` or `SourceFixAll` actions over `range`.
  *
  * @param document   Target VS Code document.
  * @param range      Inspected document span.
- * @param _context   Unused VS Code code-action context when invoked directly as provider callback.
+ * @param context    Optional VS Code code-action filter context (`QuickFix` vs. `source.fixAll`).
  * @param token      Optional cancellation token.
  */
-function fetchQuickFixes(
+function fetchCodeActions(
   document: TextDocument,
   range: Range,
-  _context?: unknown,
+  context?: { readonly only?: CodeActionKind },
   token?: CancellationToken
 ): Promise<CodeAction[] | null> | null {
   return queryDoc(
     document,
     'codeAction',
-    { ...toRangeParam(range), context: { only: [QUICK_FIX_KIND] } },
+    { ...toRangeParam(range), context: { only: [(context?.only || QUICK_FIX_KIND).value] } },
     token,
     buildListMapper((act: LspCodeAction) =>
       assignProps(new CodeAction(act.title), {
         ...act,
         diagnostics: act.diagnostics && toVsDiagnostics(act.diagnostics),
         edit: toVsWorkspaceEdit(act.edit),
-        kind: QUICK_FIX_KIND,
+        kind: act.kind?.[0] === 's' ? FIX_ALL_COREX_KIND : QUICK_FIX_KIND,
       })
     )
   );
@@ -1631,8 +1632,8 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
                   )
                 : []
           ),
-          registerLangProvider('CodeActions', fetchQuickFixes, {
-            providedCodeActionKinds: [QUICK_FIX_KIND],
+          registerLangProvider('CodeActions', fetchCodeActions, {
+            providedCodeActionKinds: [QUICK_FIX_KIND, FIX_ALL_COREX_KIND],
           }),
           registerLangProvider('Rename', {
             prepareRename: (document: TextDocument, position: Position, token: CancellationToken) =>
@@ -1687,39 +1688,14 @@ function updateCorexBool(idx: 1 | 2 | 3, nextVal = !readCfgTuple()[idx]): Thenab
   return getCorexWorkspaceConfig().update(CFG_KEYS[idx], nextVal, true);
 }
 
-/**
- * Encodes `pos` into a monotonic integer coordinate (`character < 10^8`).
- *
- * @param pos   Zero-based `Position`.
- */
-function posKey(pos: Position): number {
-  return pos.line * 1e8 + charCol(pos);
-}
-
-/** Applies all non-overlapping `isPreferred` (`MachineApplicable`) quick-fix edits in the active `.cx` editor. */
+/** Applies all converged `MachineApplicable` (`source.fixAll.corex`) lint fixes in the active `.cx` editor. */
 async function fixAllSafeIssues(): Promise<boolean> {
   const doc = activeEd()?.document;
-  const merged = new VsWsEdit();
-  for (const item of (doc && (await fetchQuickFixes(doc, new VsRange(0, 0, doc.lineCount, 0)))) ||
-    []) {
-    for (const [uri, nextEdits] of (item.isPreferred && item.edit?.entries()) || []) {
-      const prevEdits = merged.get(uri);
-      if (
-        nextEdits[0] &&
-        !nextEdits.some(({ range: rangeA }) =>
-          prevEdits.some(
-            ({ range: rangeB }) =>
-              (posKey(rangeA.start) < posKey(rangeB.end) &&
-                posKey(rangeB.start) < posKey(rangeA.end)) ||
-              posKey(rangeA.start) === posKey(rangeB.start)
-          )
-        )
-      ) {
-        merged.set(uri, [...prevEdits, ...nextEdits]);
-      }
-    }
-  }
-  return Boolean(merged.size && (await vsWorkspace.applyEdit(merged)));
+  const edit = (doc &&
+    (await fetchCodeActions(doc, new VsRange(0, 0, doc.lineCount, 0), {
+      only: FIX_ALL_COREX_KIND,
+    })))?.[0]?.edit;
+  return Boolean(edit && (await vsWorkspace.applyEdit(edit)));
 }
 
 /** Triggers a detached fresh session reconciliation. */

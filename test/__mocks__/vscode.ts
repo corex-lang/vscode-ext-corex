@@ -295,6 +295,14 @@ export interface MockInlayHint {
 }
 
 /** Quick-fix or refactor action matching `vscode.CodeAction`. */
+/** Mock hierarchical `vscode.CodeActionKind` value wrapper. */
+export interface MockCodeActionKind {
+  /** Returns a sub-kind appending `.parts` to `value`. */
+  readonly append: (parts: string) => MockCodeActionKind;
+  /** Dot-delimited code-action kind identifier (`'quickfix'`, `'source.fixAll.corex'`, etc.). */
+  readonly value: string;
+}
+
 export interface MockCodeAction {
   /** Diagnostics addressed by this action. */
   diagnostics?: MockDiagnostic[];
@@ -302,8 +310,8 @@ export interface MockCodeAction {
   edit?: MockWorkspaceEdit;
   /** Whether this quick-fix is marked preferred. */
   isPreferred?: boolean;
-  /** Action kind string (`'quickfix'`, etc.). */
-  kind?: string;
+  /** Action kind object or string (`'quickfix'`, etc.). */
+  kind?: MockCodeActionKind | string;
   /** Human-readable action title. */
   title: string;
 }
@@ -835,7 +843,10 @@ export type InlayHintConstructor = new (
 ) => MockInlayHint;
 
 /** Constructible `CodeAction` factory type. */
-export type CodeActionConstructor = new (title: string, kind?: string) => MockCodeAction;
+export type CodeActionConstructor = new (
+  title: string,
+  kind?: MockCodeActionKind | string
+) => MockCodeAction;
 
 /** Constructible `CodeLens` factory type. */
 export type CodeLensConstructor = new (range: MockRange, command?: MockCommand) => MockCodeLens;
@@ -896,14 +907,6 @@ export const InlayHintKind = { Parameter: 2, Type: 1 } as const;
 
 /** VS Code 0-based `DocumentHighlightKind` numeric enum constants. */
 export const DocumentHighlightKind = { Read: 1, Text: 0, Write: 2 } as const;
-
-/** VS Code `CodeActionKind` constants. */
-export const CodeActionKind = {
-  Empty: '',
-  QuickFix: 'quickfix',
-  Refactor: 'refactor',
-  Source: 'source',
-} as const;
 
 /** VS Code `ColorThemeKind` numeric enum constants (`1 = Light`, `2 = Dark`, `3 = HighContrast`, `4 = HighContrastLight`). */
 export const ColorThemeKind = { Dark: 2, HighContrast: 3, HighContrastLight: 4, Light: 1 } as const;
@@ -1402,12 +1405,25 @@ function createInlayHint(position: MockPosition, label: string, kind?: number): 
 }
 
 /**
+ * Creates a hierarchical `MockCodeActionKind` instance matching `vscode.CodeActionKind`.
+ *
+ * @param value   Dot-delimited kind string.
+ */
+function createCodeActionKind(value: string): MockCodeActionKind {
+  return {
+    append: (parts: string): MockCodeActionKind =>
+      createCodeActionKind(value ? `${value}.${parts}` : parts),
+    value,
+  };
+}
+
+/**
  * Constructor function backing `CodeAction`.
  *
  * @param title   Human-readable quick-fix title.
- * @param kind    Optional `CodeActionKind` string.
+ * @param kind    Optional `CodeActionKind` instance or string.
  */
-function createCodeAction(title: string, kind?: string): MockCodeAction {
+function createCodeAction(title: string, kind?: MockCodeActionKind | string): MockCodeAction {
   return { kind, title };
 }
 
@@ -1655,6 +1671,15 @@ export const InlayHint: InlayHintConstructor = createInlayHint as unknown as Inl
 /** Mock `vscode.CodeAction` constructor. */
 export const CodeAction: CodeActionConstructor =
   createCodeAction as unknown as CodeActionConstructor;
+
+/** Mock `vscode.CodeActionKind` hierarchical constants. */
+export const CodeActionKind = {
+  Empty: createCodeActionKind(''),
+  QuickFix: createCodeActionKind('quickfix'),
+  Refactor: createCodeActionKind('refactor'),
+  Source: createCodeActionKind('source'),
+  SourceFixAll: createCodeActionKind('source.fixAll'),
+} as const;
 
 /** Mock `vscode.CodeLens` constructor. */
 export const CodeLens: CodeLensConstructor = createCodeLens as unknown as CodeLensConstructor;
