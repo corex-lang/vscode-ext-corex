@@ -196,13 +196,13 @@ const VALID_MAIN_CX = [
   '// Computes the wrapping sum of two 32-bit signed integers.',
   '@no_alloc @no_panic',
   'pub fn add_pair(left_val: i32, right_val: i32): i32 {',
-  '    left_val +% right_val',
+  '    return left_val +% right_val;',
   '}',
   '',
   '// Entry point combining paired sums.',
   'pub fn main(): i32 {',
   '    let total = add_pair(10, 21);',
-  '    add_pair(total, total)',
+  '    return add_pair(total, total);',
   '}',
   '',
 ].join('\n');
@@ -790,7 +790,7 @@ describe('Headless corex lsp lifecycle, diagnostics, navigation, tokens, rename,
     expect(hasArrayProp(deltaTokens, 'edits')).toBe(true);
 
     const rawCompletion = await session.request('textDocument/completion', {
-      position: { character: 7, line: 11 },
+      position: { character: 14, line: 11 },
       textDocument: { uri: mainUri },
     });
     const completionItems = hasArrayProp(rawCompletion, 'items')
@@ -982,7 +982,7 @@ describe('Standalone CLI formatter (runCorexFmtCli)', () => {
     expect(
       await runCorexFmtCli(
         binaryPath,
-        'pub fn banner(): str {\n    let msg = "\n    line one\n      line two\n    ";\n    msg\n}\n'
+        'pub fn banner(): str {\n    let msg = "\n    line one\n      line two\n    ";\n    return msg;\n}\n'
       )
     ).toBe(
       [
@@ -991,7 +991,7 @@ describe('Standalone CLI formatter (runCorexFmtCli)', () => {
         '        line one',
         '          line two',
         '        ";',
-        '    msg',
+        '    return msg;',
         '}',
         '',
       ].join('\n')
@@ -1772,7 +1772,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       'pub fn old_panic_fn(left_val: i32, right_val: i32): i32 {',
       String.raw`    let s = "lambda \u{03BB} space \u{2004}";`,
       '    _ = s;',
-      '    left_val / right_val',
+      '    return left_val / right_val;',
       '}',
       '',
     ].join('\n');
@@ -1837,7 +1837,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       '    pub field: u32,',
       '}',
       'pub fn broken_escape(): str {',
-      String.raw`    "bad \u{D800}"`,
+      String.raw`    return "bad \u{D800}";`,
       '}',
       '',
     ].join('\n');
@@ -1865,11 +1865,11 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '    let c = 0xdeadbeef_u32;',
       '    let hex_mask = 0xdead_beef_u32;',
       '    let unused_local = 42_u32;',
-      '    c ^ hex_mask',
+      '    return c ^ hex_mask;',
       '}',
       '',
     ].join('\n');
-    await writeFile(helperPath, 'pub fn spare_helper(): u32 {\n    1_u32\n}\n', 'utf8');
+    await writeFile(helperPath, 'pub fn spare_helper(): u32 {\n    return 1_u32;\n}\n', 'utf8');
     await writeFile(mainPath, lintFixture, 'utf8');
 
     const mainUri = Uri.file(mainPath).toString();
@@ -1960,7 +1960,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '    let unused_slot = 7_u32;',
       '    let lookalike_txt = "\u0421ache";',
       '    _ = lookalike_txt;',
-      '    big_dec ^ low_hex',
+      '    return big_dec ^ low_hex;',
       '}',
       '',
     ].join('\n');
@@ -2055,7 +2055,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
         '@expect(single-char-ident, non-upper-hex-literal, reason: "RFC wire mask")',
         'pub fn verify_quick_fixes(): u32 {',
         '    let c = 0xDEAD_BEEF_u32;',
-        '    c ^ (c >> 16_u32)',
+        '    return c ^ (c >> 16_u32);',
         '}',
         '',
       ].join('\n')
@@ -2086,7 +2086,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
         '@expect(single-char-ident, reason: "RFC wire mask")',
         'pub fn verify_quick_fixes(): u32 {',
         '    let c = 0xDEAD_BEEF_u32;',
-        '    c ^ (c >> 16_u32)',
+        '    return c ^ (c >> 16_u32);',
         '}',
         '',
       ].join('\n')
@@ -2134,12 +2134,12 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       const filePath = path.join(workspaceDir, 'src', `ranged_${variantLabel}.cx`);
       const cleanSource = [
         'pub fn helper_calc(val_in: i32): i32 {',
-        '    val_in * 2_i32',
+        '    return val_in * 2_i32;',
         '}',
         '',
         'pub fn compute_pipeline(seed_val: i32): i32 {',
         '    let step_val = helper_calc(seed_val);',
-        '    step_val + 10_i32',
+        '    return step_val + 10_i32;',
         '}',
         '',
       ].join(eolSeq);
@@ -2165,10 +2165,10 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       );
       expect((initialTokens?.data.length ?? 0) > 20).toBe(true);
 
-      const tailExprRange = findSubstringRange(cleanSource, 'step_val + 10_i32');
+      const tailExprRange = findSubstringRange(cleanSource, 'return step_val + 10_i32;');
       const callPos = findAnchoredPosition(cleanSource, 'let step_val =', 'helper_calc');
 
-      // Step A: Ranged mid-function syntax break (`step_val + 10_i32` -> `step_val +`):
+      // Step A: Ranged mid-function syntax break (`return step_val + 10_i32;` -> `return step_val +`):
       notifyTextDocument(session, 'didChange', docUri, {
         contentChanges: [
           {
@@ -2176,7 +2176,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
               end: { character: tailExprRange.end.character, line: tailExprRange.end.line },
               start: { character: tailExprRange.start.character, line: tailExprRange.start.line },
             },
-            text: 'step_val +',
+            text: 'return step_val +',
           },
         ],
         textDocument: { version: 2 },
@@ -2201,14 +2201,14 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       expect(brokenDef).not.toBeNull();
       expect((brokenSem?.data.length ?? 0) > 20).toBe(true);
 
-      // Step B: Ranged mid-function type break (`step_val +` -> `step_val + "wrong_ret_type"`):
-      const typeBreakExpr = 'step_val + "wrong_ret_type"';
+      // Step B: Ranged mid-function type break (`return step_val +` -> `return step_val + "wrong_ret_type";`):
+      const typeBreakExpr = 'return step_val + "wrong_ret_type";';
       notifyTextDocument(session, 'didChange', docUri, {
         contentChanges: [
           {
             range: {
               end: {
-                character: tailExprRange.start.character + 'step_val +'.length,
+                character: tailExprRange.start.character + 'return step_val +'.length,
                 line: tailExprRange.start.line,
               },
               start: { character: tailExprRange.start.character, line: tailExprRange.start.line },
@@ -2234,7 +2234,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       expect(typeErrDef).not.toBeNull();
       expect((typeErrSem?.data.length ?? 0) > 20).toBe(true);
 
-      // Step C: Ranged mid-function restore (`step_val + "wrong_ret_type"` -> `step_val + 10_i32`) back to 0 diagnostics:
+      // Step C: Ranged mid-function restore (`return step_val + "wrong_ret_type";` -> `return step_val + 10_i32;`) back to 0 diagnostics:
       notifyTextDocument(session, 'didChange', docUri, {
         contentChanges: [
           {
@@ -2245,7 +2245,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
               },
               start: { character: tailExprRange.start.character, line: tailExprRange.start.line },
             },
-            text: 'step_val + 10_i32',
+            text: 'return step_val + 10_i32;',
           },
         ],
         textDocument: { version: 4 },
@@ -2261,7 +2261,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     const benchSource = [
       'pub fn mask_word(word_in: u32): u32 {',
       '    let mask_val = 0xDEAD_BEEF_u32;',
-      '    word_in ^ mask_val',
+      '    return word_in ^ mask_val;',
       '}',
       '',
     ].join('\n');
@@ -2346,7 +2346,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     const reloadMainSource = [
       'pub fn config_probe(): u32 {',
       '    let c = 0xdead_beef_u32;',
-      '    c ^ (c >> 16_u32)',
+      '    return c ^ (c >> 16_u32);',
       '}',
       '',
     ].join('\n');
@@ -2483,14 +2483,14 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '@derive(Copy, Equatable, Clone, Debug, Default, Serialize, Deserialize, Arbitrary)',
       'pub struct ProbeArgs {',
       '    /| Verbose output toggle.',
-      '    @flag(short: .Some(\'v\'), long: "verbose")',
+      '    @flag(short: \'v\', long: "verbose")',
       '    pub is_verbose: bool = false,',
       '}',
       '',
       '/| Parses `raw_args` into `ProbeArgs`.',
       '@no_alloc',
       'pub fn run_probe(raw_args: &[str], /): ProbeArgs!cli.CliError {',
-      '    cli.parse_from_slice[ProbeArgs](raw_args)',
+      '    return cli.parse_from_slice[ProbeArgs](raw_args);',
       '}',
       '',
       'test "unit parse empty args" {',
@@ -2885,7 +2885,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '    var total = pt.pos_x + alpha.shared_step(1_i32) + beta.shared_step(2_i32);',
       '    let bonus: i32? = ^scan_loop for entry, idx in items {',
       '        match entry {',
-      '            whole := candidate where candidate > (idx as i32) => {',
+      '            whole := candidate where candidate > (idx as% i32) => {',
       '                _ = whole;',
       '                break ^scan_loop candidate;',
       '            }',
@@ -2893,7 +2893,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '        }',
       '    };',
       '    total +%= bonus orelse 0_i32;',
-      '    total',
+      '    return total;',
       '}',
       '',
     ].join('\n');
@@ -3102,5 +3102,140 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     expect(fixAllJson).toContain('"kind":"source.fixAll.corex"');
     expect(fixAllJson).toContain(String.raw`\"static\"`);
     expect(fixAllJson).toContain(String.raw`f\"hi {name}\"`);
+  }, 30_000);
+
+  it('verifies live Stage-0 Phase 11.4b modal casts, bit_field Int[W] hover, tuple .0, SW-035 := rename, and ranged break/restore', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const showcasePath = path.join(workspaceDir, 'src', 'phase114b.cx');
+    const showcaseSource = [
+      'pub trait ByteProbe {',
+      '    fn read_byte(&self): u8;',
+      '}',
+      '',
+      '@derive(Copy, Equatable, Debug)',
+      'pub enum WireOp: u8[4] {',
+      '    Cont = 0,',
+      '    Ping = 9,',
+      '}',
+      '',
+      '@derive(Copy, Equatable, Debug)',
+      'pub bit_field WireHeader: u16 {',
+      '    pub fin: bool,',
+      '    _: 3 = 0,',
+      '    pub opcode_raw: u8[4],',
+      '    _: 1 = 0,',
+      '    pub pay_len: u8[7],',
+      '}',
+      '',
+      '@repr(transparent) @derive(Copy, Equatable, Debug)',
+      'pub struct SlotId(pub u32);',
+      '',
+      'pub struct CellPair {',
+      '    pub cells: [u32; 2],',
+      '}',
+      '',
+      'impl CellPair {',
+      '    pub subscript(idx: usize, /): u32 {',
+      '        & => self.cells[idx],',
+      '        &mut => &mut self.cells[idx],',
+      '    }',
+      '}',
+      '',
+      'pub fn probe_phase114b(slot_id: SlotId, raw_val: u64, scale_val: f64, reader_view: &dyn ByteProbe): u32 {',
+      '    let low_byte = raw_val as% u8;',
+      '    let sat_byte = scale_val as| u8;',
+      '    let wire_op: WireOp = (low_byte & 0x0F_u8) as? WireOp orelse .Cont;',
+      '    let hdr = WireHeader {',
+      '        fin: wire_op == .Ping,',
+      '        opcode_raw: low_byte & 0x0F_u8,',
+      '        pay_len: sat_byte & 0x7F_u8,',
+      '    };',
+      '    var pair = CellPair { cells: [slot_id.0, hdr.pay_len as u32] };',
+      '    let first_cell: u32 = pair[0_usize];',
+      '    pair[1_usize] = first_cell + 1_u32;',
+      '    let null_ptr: *mut u8 = .null;',
+      '    let fmt_txt = f"{tag_txt: str := "ok"}-{tag_txt}";',
+      '    _ = (reader_view, null_ptr, fmt_txt);',
+      '    return pair[1_usize];',
+      '}',
+      '',
+    ].join('\n');
+    await writeFile(showcasePath, showcaseSource, 'utf8');
+
+    const showcaseUri = Uri.file(showcasePath).toString();
+    const session = await startLspClient({
+      binaryPath: getLiveBinaryPath(),
+      cwd: workspaceDir,
+      workspaceFolders: [{ name: 'lsp-verify-114b', uri: Uri.file(workspaceDir).toString() }],
+    });
+    spawnedClients.push(session);
+
+    notifyTextDocument(session, 'didOpen', showcaseUri, {
+      languageId: 'corex',
+      text: showcaseSource,
+      version: 1,
+    });
+
+    const cleanDiag = await session.request('textDocument/diagnostic', {
+      textDocument: { uri: showcaseUri },
+    });
+    expect(JSON.stringify(cleanDiag)).toContain('"items":[]');
+
+    const payLenHover = await session.request('textDocument/hover', {
+      position: { character: 9, line: 16 },
+      textDocument: { uri: showcaseUri },
+    });
+    const payLenJson = JSON.stringify(payLenHover);
+    expect(payLenJson).toContain('pay_len');
+    expect(payLenJson).toContain('9..=15');
+
+    const tupleProjHover = await session.request('textDocument/hover', {
+      position: { character: 42, line: 42 },
+      textDocument: { uri: showcaseUri },
+    });
+    expect(JSON.stringify(tupleProjHover)).toContain('.0: u32');
+
+    const walrusRename = await session.request('textDocument/rename', {
+      newName: 'tag_label',
+      position: { character: 23, line: 46 },
+      textDocument: { uri: showcaseUri },
+    });
+    expect(JSON.stringify(walrusRename)).toContain('tag_label');
+
+    // Incremental ranged break (`as%` -> `as` triggering E0451 + Quick Fix) and restore:
+    notifyTextDocument(session, 'didChange', showcaseUri, {
+      contentChanges: [
+        {
+          range: { end: { character: 30, line: 34 }, start: { character: 27, line: 34 } },
+          text: 'as',
+        },
+      ],
+      version: 2,
+    });
+    const lossyDiag = (await session.request('textDocument/diagnostic', {
+      textDocument: { uri: showcaseUri },
+    })) as { items?: unknown[] };
+    expect(JSON.stringify(lossyDiag)).toContain('E0451');
+
+    const castQuickFixes = await session.request('textDocument/codeAction', {
+      context: { diagnostics: lossyDiag.items ?? [] },
+      range: { end: { character: 29, line: 34 }, start: { character: 27, line: 34 } },
+      textDocument: { uri: showcaseUri },
+    });
+    expect(JSON.stringify(castQuickFixes)).toContain('as%');
+
+    notifyTextDocument(session, 'didChange', showcaseUri, {
+      contentChanges: [
+        {
+          range: { end: { character: 29, line: 34 }, start: { character: 27, line: 34 } },
+          text: 'as%',
+        },
+      ],
+      version: 3,
+    });
+    const restoredDiag = await session.request('textDocument/diagnostic', {
+      textDocument: { uri: showcaseUri },
+    });
+    expect(JSON.stringify(restoredDiag)).toContain('"items":[]');
   }, 30_000);
 });

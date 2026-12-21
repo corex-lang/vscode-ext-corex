@@ -3,7 +3,7 @@
  *
  * Loads live `vscode-oniguruma` (`onig.wasm`) and `vscode-textmate` grammars for `source.corex`
  * and `markdown.corex.codeblock`, verifying all 3 scope invariants across `../corex/core/` modules,
- * `../corex/docs/COMPARISONS.md` showcases, and the complete `DR-22`–`DR-32` (`Phase 11.4a`) taxonomy.
+ * `../corex/docs/COMPARISONS.md` showcases, and the complete `DR-22`–`DR-32` (`Phase 11.4b`) taxonomy.
  *
  * Enforces non-backtracking `O(n)` execution across `4,000`- and `50,000`-character adversarial inputs.
  */
@@ -212,17 +212,15 @@ const CONSTRAINED_TYPE_GROUPS = [
   'Unsigned',
 ] as const;
 
-/** Canonical 11 contextual keywords in CoreX (`DR-22`). */
+/** Canonical 9 active contextual keywords and modifiers in CoreX (`Phase 11.4b`). */
 const CONTEXTUAL_KEYWORDS = [
-  'any',
   'bench',
-  'distinct',
   'dyn',
-  'inout',
+  'null',
   'out',
   'pkg',
   'raw',
-  'static',
+  'soa',
   'super',
   'test',
 ] as const;
@@ -552,7 +550,10 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
     expect(findToken(embeddedTokens, 'pub', 0).leafScope).toBe('storage.modifier.corex');
     expect(findToken(embeddedTokens, 'square').leafScope).toBe('entity.name.function.corex');
     expect(findToken(embeddedTokens, 'i32', 0).leafScope).toBe('storage.type.primitive.corex');
-    expect(findToken(embeddedTokens, 'Pair').leafScope).toBe('entity.name.type.corex');
+    expect(findToken(embeddedTokens, 'Pair').leafScope).toBe('entity.name.type.struct.corex');
+    expect(hasScopeMatching(findToken(embeddedTokens, 'Pair'), 'entity.name.type.corex')).toBe(
+      true
+    );
     expect(findToken(embeddedTokens, 'Copy').leafScope).toBe('support.type.group.corex');
     expect(findToken(embeddedTokens, 'LIMIT').leafScope).toBe('entity.name.constant.corex');
   });
@@ -569,12 +570,12 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
       'pub struct Boxed { pub val: u32 }',
       'pub enum Choice { Alpha, Beta }',
       'pub union Words { pub raw_u32: u32 }',
-      'pub bit_field Flags: u8 { pub bit0: u8 | 1 }',
+      'pub bit_field Flags: u8 { pub is_set: bool, _: 3 = 0, pub code: u8[4] }',
       'pub trait Runnable { fn step(&self): Self; }',
       'pub type Alias = u32;',
       'pub const MAX_CAP: usize = 8;',
-      'impl Runnable for Boxed where u32: Copy {',
-      '    pub subscript(idx: usize): u32 { let { yield self.val; } }',
+      'impl Runnable for Boxed {',
+      '    pub subscript(idx: usize): u32 { & { _ = idx; yield self.val; } }',
       '    fn step(&self): Self { return Boxed { val: self.val }; }',
       '}',
       'extern "C" { fn c_hook(ptr: *mut u8); }',
@@ -597,7 +598,7 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
       '    unsafe { _ = handled; }',
       '    await async { 1 };',
       '    match Choice.Alpha {',
-      '        .Alpha => return .Ok(handled),',
+      '        .Alpha where handled > 0 => return .Ok(handled),',
       '        .Beta => unreachable,',
       '    }',
       '}',
@@ -660,43 +661,36 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
     }
   });
 
-  it('distinguishes all 11 contextual keywords in syntactic vs ordinary identifier positions', () => {
-    expect(CONTEXTUAL_KEYWORDS).toHaveLength(11);
+  it('distinguishes all 9 active contextual keywords in syntactic vs ordinary identifier positions and flags retired distinct/inout/static/any', () => {
+    expect(CONTEXTUAL_KEYWORDS).toHaveLength(9);
 
     const positiveContextual = [
       'pub(pkg) fn internal_pkg() {}',
       'pub(super) fn internal_super() {}',
-      'type HandleId = distinct u64;',
-      'extern "C" { static mut errno_val: i32; }',
-      'pub fn probe(num: any Number, view: &dyn Display, slot: &out u32) {',
+      '@soa pub struct LaneRow { pub lane: f32 }',
+      'pub fn probe(view: &dyn Display, slot: &out u32): *mut u8 {',
       '    let raw_ptr = &raw slot;',
       '    let raw_mut_ptr = &raw mut slot;',
-      '    _ = (num, view, raw_ptr, raw_mut_ptr);',
-      '}',
-      'impl Ring {',
-      '    pub subscript(idx: usize): u32 {',
-      '        inout { yield &mut self.buf[idx]; }',
-      '    }',
+      '    let null_ptr: *mut u8 = .null;',
+      '    _ = (view, raw_ptr, raw_mut_ptr);',
+      '    return null_ptr;',
       '}',
       'test "contextual test block" { }',
       'bench "contextual bench block" (bencher: &mut Bencher) { }',
     ].join('\n');
 
-    const posTokens = tokenizeNonWhitespace(getCorexGrammar(), positiveContextual);
+    const grammar = getCorexGrammar();
+    const posTokens = tokenizeNonWhitespace(grammar, positiveContextual);
     assertStrictCorexScopeInvariants('contextual-positive', posTokens);
 
     expect(findToken(posTokens, 'pkg').leafScope).toBe('storage.modifier.visibility.scope.corex');
     expect(findToken(posTokens, 'super').leafScope).toBe('storage.modifier.visibility.scope.corex');
-    expect(findToken(posTokens, 'distinct').leafScope).toBe('storage.modifier.distinct.corex');
-    expect(findToken(posTokens, 'static').leafScope).toBe('keyword.declaration.static.corex');
-    expect(findToken(posTokens, 'any').leafScope).toBe('storage.modifier.type.corex');
-    expect(findToken(posTokens, 'dyn').leafScope).toBe('storage.modifier.type.corex');
+    expect(findToken(posTokens, 'soa').leafScope).toBe('storage.modifier.soa.corex');
+    expect(findToken(posTokens, 'dyn').leafScope).toBe('storage.modifier.dyn.corex');
     expect(findToken(posTokens, 'out').leafScope).toBe('storage.modifier.out.corex');
     expect(findToken(posTokens, 'raw', 0).leafScope).toBe('storage.modifier.raw.corex');
     expect(findToken(posTokens, 'raw', 1).leafScope).toBe('storage.modifier.raw.corex');
-    expect(findToken(posTokens, 'inout').leafScope).toBe(
-      'keyword.declaration.subscript.inout.corex'
-    );
+    expect(findToken(posTokens, 'null').leafScope).toBe('constant.language.null.corex');
     expect(findToken(posTokens, 'test').leafScope).toBe('keyword.declaration.test.corex');
     expect(findToken(posTokens, 'bench').leafScope).toBe('keyword.declaration.test.corex');
 
@@ -705,17 +699,18 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
       '    let test = 1;',
       '    let bench = 2;',
       '    let raw = 3;',
-      '    let distinct = 4;',
-      '    let static = 5;',
-      '    let inout = 6;',
-      '    let any = 7;',
-      '    let dyn = 8;',
-      '    let super = 9;',
-      '    return out + test + bench + raw + distinct + static + inout + any + dyn + super;',
+      '    let soa = 4;',
+      '    let null = 5;',
+      '    let distinct = 6;',
+      '    let static = 7;',
+      '    let any = 8;',
+      '    let dyn = 9;',
+      '    let super = 10;',
+      '    return out + test + bench + raw + soa + null + distinct + static + any + dyn + super;',
       '}',
     ].join('\n');
 
-    const negTokens = tokenizeNonWhitespace(getCorexGrammar(), negativeIdentifiers);
+    const negTokens = tokenizeNonWhitespace(grammar, negativeIdentifiers);
     assertStrictCorexScopeInvariants('contextual-negative', negTokens);
 
     expect(findToken(negTokens, 'pkg').leafScope).toBe('entity.name.function.corex');
@@ -726,9 +721,10 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
       'test',
       'bench',
       'raw',
+      'soa',
+      'null',
       'distinct',
       'static',
-      'inout',
       'any',
       'dyn',
       'super',
@@ -736,6 +732,25 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
     for (const identName of localContextualNames) {
       expect(findToken(negTokens, identName, 0).leafScope).toBe('variable.other.readwrite.corex');
       expect(findToken(negTokens, identName, 1).leafScope).toBe('variable.other.readwrite.corex');
+    }
+
+    const retiredContextualCases: readonly (readonly [string, string, string])[] = [
+      ['type HandleId = distinct u64;', 'distinct', 'invalid.illegal.retired-distinct.corex'],
+      [
+        'extern "C" { static mut errno_val: i32; }',
+        'static',
+        'invalid.illegal.retired-static.corex',
+      ],
+      ['pub fn bad_any(num: any Number) {}', 'any', 'invalid.illegal.retired-any.corex'],
+      [
+        'impl Ring { pub subscript(idx: usize): u32 { inout { yield &mut self.buf[idx]; } } }',
+        'inout',
+        'invalid.illegal.retired-inout.corex',
+      ],
+    ];
+    for (const [snippet, lexeme, expectedScope] of retiredContextualCases) {
+      const retiredTokens = tokenizeNonWhitespace(grammar, snippet);
+      expect(findToken(retiredTokens, lexeme).leafScope).toBe(expectedScope);
     }
   });
 });
@@ -850,8 +865,10 @@ describe('Types vs variants vs constants, @attributes, @soa, frontmatter, ^label
     expect(findToken(tokens, 'link').leafScope).toBe('storage.type.annotation.corex');
     expect(findToken(tokens, 'deprecated').leafScope).toBe('storage.type.annotation.corex');
     expect(findToken(tokens, 'since').leafScope).toBe('variable.other.property.corex');
-    expect(findToken(tokens, 'size_of').leafScope).toBe('storage.type.annotation.corex');
-    expect(findToken(tokens, 'align_of').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'size_of').leafScope).toBe('support.function.builtin.intrinsic.corex');
+    expect(findToken(tokens, 'align_of').leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
 
     expect(findToken(tokens, 'soa', 0).leafScope).toBe('storage.modifier.soa.corex');
     expect(hasScopeMatching(findToken(tokens, 'soa', 0), 'storage.type.annotation.corex')).toBe(
@@ -1456,8 +1473,8 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
     }
   });
 
-  it('tokenizes all 50 canonical Phase 11.4a lint slugs and W0xxx warning codes cleanly', () => {
-    const all50Rules = [
+  it('tokenizes all 54 canonical Phase 11.4b lint slugs and W0xxx warning codes cleanly', () => {
+    const all54Rules = [
       ['W0002', 'unused-suppression'],
       ['W0003', 'missing-suppression-reason'],
       ['W0004', 'prefer-expect-over-allow'],
@@ -1482,8 +1499,10 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       ['W0209', 'needless-trailing-return'],
       ['W0210', 'manual-assign-or-swap'],
       ['W0211', 'unit-expression-body'],
+      ['W0212', 'redundant-attr-some'],
       ['W0216', 'noncanonical-import-locality'],
       ['W0217', 'intra-package-barrel-import'],
+      ['W0218', 'redundant-modal-cast'],
       ['W0220', 'exclusive-char-range-pattern'],
       ['W0221', 'multiline-or-pattern-guard'],
       ['W0308', 'unused-region-alloc'],
@@ -1493,6 +1512,7 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       ['W0333', 'redundant-private-contract'],
       ['W0334', 'redundant-move-clone'],
       ['W0335', 'string-concat-in-loop'],
+      ['W0336', 'unreachable-errdefer'],
       ['W0401', 'unreachable-pattern'],
       ['W0402', 'unused-binding'],
       ['W0403', 'deprecated-use'],
@@ -1507,20 +1527,21 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       ['W0412', 'clone-on-copy'],
       ['W0413', 'trivially-copy-pass-by-ref'],
       ['W0414', 'identical-operands'],
+      ['W0422', 'redundant-bit-field-subwidth'],
       ['W0501', 'inlining-budget-exceeded'],
     ] as const;
 
-    expect(all50Rules).toHaveLength(50);
+    expect(all54Rules).toHaveLength(54);
     const catalogLines: string[] = [];
-    for (const [code, slug] of all50Rules) {
+    for (const [code, slug] of all54Rules) {
       catalogLines.push(`@expect(${code}, ${slug}, reason: "catalog parity")`);
     }
     catalogLines.push('pub fn catalog_anchor() {}');
 
     const tokens = tokenizeNonWhitespace(getCorexGrammar(), catalogLines.join('\n'));
-    assertStrictCorexScopeInvariants('phase114a-all-50-rules', tokens);
+    assertStrictCorexScopeInvariants('phase114b-all-54-rules', tokens);
 
-    for (const [code, slug] of all50Rules) {
+    for (const [code, slug] of all54Rules) {
       expect(findToken(tokens, code).leafScope).toBe('constant.other.lint-code.corex');
       expect(findToken(tokens, slug).leafScope).toBe('support.constant.lint-rule.corex');
     }
@@ -1768,7 +1789,7 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
 
     const selfTokens = tokenizeNonWhitespace(
       getCorexGrammar(),
-      'impl File {\n    pub fn take(own self): i32 { self.fd }\n    fn by_ref(&mut self, self_like: i32) {}\n}\n'
+      'impl File {\n    pub fn take(own self): i32 { return self.fd; }\n    fn by_ref(&mut self, self_like: i32) {}\n}\n'
     );
     assertStrictCorexScopeInvariants('self-language-scopes', selfTokens);
     expect(findToken(selfTokens, 'self', 0).leafScope).toBe('variable.language.self.corex');
@@ -1794,7 +1815,7 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
         String.raw`    let wire = b"HTTP/1.1 200 OK\r\n\r\n";`,
         '    _ = (a_lock, s_lock, wire);',
         '    yield_now().await;',
-        '    rotated',
+        '    return rotated;',
         '}',
       ].join('\n')
     );
@@ -1818,11 +1839,17 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     expect(findToken(useModTokens, 'async', 2).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(useModTokens, 'sync', 1).leafScope).toBe('entity.name.namespace.corex');
     expect(findToken(useModTokens, 'ctx_next_rng_seed').leafScope).toBe(
-      'storage.type.annotation.corex'
+      'support.function.builtin.intrinsic.corex'
     );
-    expect(findToken(useModTokens, 'simd_rotl').leafScope).toBe('storage.type.annotation.corex');
-    expect(findToken(useModTokens, 'simd_rotr').leafScope).toBe('storage.type.annotation.corex');
-    expect(findToken(useModTokens, 'simd_shuffle').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(useModTokens, 'simd_rotl').leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
+    expect(findToken(useModTokens, 'simd_rotr').leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
+    expect(findToken(useModTokens, 'simd_shuffle').leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
     expect(findToken(useModTokens, String.raw`\r`, 0).leafScope).toBe(
       'constant.character.escape.corex'
     );
@@ -1847,15 +1874,15 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
       '@serde(rename_all: .KebabCase, deny_unknown_fields: true)',
       '@derive(Copy, Equatable, Clone, Debug, Default, Serialize, Deserialize, Arbitrary)',
       'pub struct DemoArgs {',
-      '    @arg(short: .Some(\'o\'), long: "output", env: .Some("COREX_OUT"))',
-      '    @serde(rename: .Some("out-path"), skip_if_none: true)',
+      '    @arg(short: \'o\', long: "output", env: "COREX_OUT")',
+      '    @serde(rename: "out-path", skip_if_none: true)',
       '    pub output_path: str? = .None,',
-      '    @flag(short: .Some(\'v\'), long: "verbose", negatable: true)',
+      '    @flag(short: \'v\', long: "verbose", negatable: true)',
       '    pub is_verbose: bool = false,',
       '}',
       '@cli_command(name: "sub")',
       'pub enum DemoSub {',
-      '    @cli_subcommand(name: "check", alias: .Some("c"))',
+      '    @cli_subcommand(name: "check", alias: "c")',
       '    Check(DemoArgs),',
       '}',
       '@no_fuzz_instrument',
@@ -1864,7 +1891,7 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
       '    let rng_seed = @ctx_next_rng_seed();',
       '    let kept = @black_box[u64](rng_seed);',
       '    _ = (info, field, variant, resolved, kept);',
-      '    @tls_alloc_state()',
+      '    return @tls_alloc_state();',
       '}',
       'pub fn invoke_std04(arena: &mut Arena, raw_args: &[str], samples: &mut [f64]) {',
       '    _ = cx.cli.parse_from_slice[DemoArgs](raw_args);',
@@ -1949,12 +1976,24 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     expect(findToken(tokens, 'Bencher').leafScope).toBe('support.type.prelude.corex');
 
     // Intrinsics (`@type_info_id`, `@ctx_next_rng_seed`, `@black_box`, `@tls_alloc_state`):
-    expect(findToken(tokens, 'type_info_id').leafScope).toBe('storage.type.annotation.corex');
-    expect(findToken(tokens, 'ctx_next_rng_seed').leafScope).toBe('storage.type.annotation.corex');
-    expect(findToken(tokens, 'black_box', 0).leafScope).toBe('storage.type.annotation.corex');
-    expect(findToken(tokens, 'black_box', 1).leafScope).toBe('storage.type.annotation.corex');
-    expect(findToken(tokens, 'black_box', 2).leafScope).toBe('storage.type.annotation.corex');
-    expect(findToken(tokens, 'tls_alloc_state').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'type_info_id').leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
+    expect(findToken(tokens, 'ctx_next_rng_seed').leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
+    expect(findToken(tokens, 'black_box', 0).leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
+    expect(findToken(tokens, 'black_box', 1).leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
+    expect(findToken(tokens, 'black_box', 2).leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
+    expect(findToken(tokens, 'tls_alloc_state').leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
 
     // Root qualified `cx.{cli,serde,test,bench}` paths:
     expect(findToken(tokens, 'cli', 1).leafScope).toBe('entity.name.namespace.corex');
@@ -2174,7 +2213,7 @@ describe('Phase 11.4a surface grammar (DR-26, DR-29, DR-30, DR-31 @soa, DR-32) a
     expect(findToken(tokens, 'mut_ref', 0).leafScope).toBe('variable.other.readwrite.corex');
     expect(findToken(tokens, 'owned_copy', 0).leafScope).toBe('variable.other.readwrite.corex');
     expect(findToken(tokens, '..', 0).leafScope).toBe('keyword.operator.range.corex');
-    expect(findToken(tokens, 'null').leafScope).toBe('constant.language.null-ptr.corex');
+    expect(findToken(tokens, 'null').leafScope).toBe('constant.language.null.corex');
 
     // Regression: `: (CallableType)`, `(CallableType)?` / `!E`, `|&u32|: bool`, `|c_int|: i32`, `|_|`, multi-target `impl`, `for in own`, braceless `defer`:
     const callableAndImplSnippet = [
@@ -2186,7 +2225,7 @@ describe('Phase 11.4a surface grammar (DR-26, DR-29, DR-30, DR-31 @soa, DR-32) a
       '    pub fn hash[H: Hasher](&self, state: &mut H, /) { state.write(&@to_le_bytes(self.*)); }',
       '}',
       'impl Debug for |&u32|: bool | fn(u32): bool {',
-      '    pub fn fmt(&self, out: &mut FmtWriter, /): unit!FmtError { _ = out; .Ok(()) }',
+      '    pub fn fmt(&self, out: &mut FmtWriter, /): unit!FmtError { _ = out; return .Ok(()); }',
       '}',
       'pub fn make_adder(base: u32, /): (own |u32|: u32) => own |x| x +% base;',
       'pub fn cleanup_own(items: own Vec[u32], /) {',
@@ -2248,7 +2287,300 @@ describe('Phase 11.4a surface grammar (DR-26, DR-29, DR-30, DR-31 @soa, DR-32) a
       const result = grammar.tokenizeLine(line50k, INITIAL);
       const elapsed = performance.now() - startTime;
       expect(result.stoppedEarly).toBe(false);
-      expect(elapsed).toBeLessThan(500);
+      expect(elapsed).toBeLessThan(250);
+    }
+  });
+});
+
+// -------- Phase 11.4b Surface Grammar & 50K-Char ReDoS --------
+
+describe('Phase 11.4b surface grammar (DR-31, ADR-26C–26F, SW-035) and < 250 ms 50K-char ReDoS benchmark', () => {
+  it('flags retired distinct, any, inout, and static declarations/modifiers as invalid.illegal.*', () => {
+    const grammar = getCorexGrammar();
+    const retired114bCases: readonly (readonly [string, string, string])[] = [
+      ['pub type WatchId = distinct u32;', 'distinct', 'invalid.illegal.retired-distinct.corex'],
+      ['fn accept_any(val: any Number) {}', 'any', 'invalid.illegal.retired-any.corex'],
+      ['fn accept_any_ref(val: &any Display) {}', 'any', 'invalid.illegal.retired-any.corex'],
+      [
+        'fn accept_any_paren(val: OwnPtr[any (Read & Write)]) {}',
+        'any',
+        'invalid.illegal.retired-any.corex',
+      ],
+      ['fn mutate_param(inout slot: u32) {}', 'inout', 'invalid.illegal.retired-inout.corex'],
+      [
+        'impl Vec4 { pub subscript(i: usize): f32 { inout { yield &mut self.lanes[i]; } } }',
+        'inout',
+        'invalid.illegal.retired-inout.corex',
+      ],
+      ['extern "C" { static mut errno: i32; }', 'static', 'invalid.illegal.retired-static.corex'],
+      ['extern "C" { pub static sys_ver: u32; }', 'static', 'invalid.illegal.retired-static.corex'],
+      ['static GLOBAL_COUNTER: u32 = 0;', 'static', 'invalid.illegal.retired-static.corex'],
+    ];
+
+    for (const [snippet, lexeme, expectedScope] of retired114bCases) {
+      const retiredTokens = tokenizeNonWhitespace(grammar, snippet);
+      expect(findToken(retiredTokens, lexeme).leafScope).toBe(expectedScope);
+    }
+  });
+
+  it('scopes ADR-31A modal casts (as, as%, as|, as?) cleanly without affecting use … as aliases or as_ identifiers', () => {
+    const modalCastSnippet = [
+      'use cx/io as io_mod.{Read as IoRead};',
+      'pub fn convert_values(x: u32, f: f64): u16? {',
+      '    let wide = x as u64;',
+      '    let low_byte = x as% u8;',
+      '    let clamped = f as| u8;',
+      '    let checked = (x as? u16)?;',
+      '    let as_slice = wide % (low_byte as u64 + clamped as u64);',
+      '    _ = as_slice;',
+      '    return .Some(checked);',
+      '}',
+    ].join('\n');
+
+    const tokens = tokenizeNonWhitespace(getCorexGrammar(), modalCastSnippet);
+    assertStrictCorexScopeInvariants('adr31a-modal-casts', tokens);
+
+    // `use … as …` import aliases stay `keyword.control.import.as.corex`:
+    expect(findToken(tokens, 'as', 0).leafScope).toBe('keyword.control.import.as.corex');
+    expect(findToken(tokens, 'as', 1).leafScope).toBe('keyword.control.import.as.corex');
+
+    // `x as u64`, `x as% u8`, `f as| u8`, `(x as? u16)?`:
+    for (let occ = 2; occ <= 7; occ += 1) {
+      expect(findToken(tokens, 'as', occ).leafScope).toBe('keyword.operator.cast.corex');
+    }
+    expect(findToken(tokens, '%', 0).leafScope).toBe('keyword.operator.cast.mode.corex');
+    expect(findToken(tokens, '|', 0).leafScope).toBe('keyword.operator.cast.mode.corex');
+    expect(findToken(tokens, '?', 1).leafScope).toBe('keyword.operator.cast.mode.corex');
+    expect(findToken(tokens, '?', 2).leafScope).toBe('keyword.operator.try-optional.corex');
+
+    // Identifier prefix `as_slice` and binary `%` stay ordinary variable / arithmetic tokens:
+    expect(findToken(tokens, 'as_slice', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, '%', 1).leafScope).toBe('keyword.operator.arithmetic.corex');
+  });
+
+  it('scopes ADR-31B–31D constraint lattice, dyn, bit_field Int[W], tuple structs, subscript &/&mut, and extern let/var', () => {
+    const dr31Snippet = [
+      '@repr(transparent) pub struct WatchId(pub(pkg) u32);',
+      'pub struct Pair[A, B](pub A, pub B);',
+      'pub enum WsOp: u8[4] { Continuation = 0, Text = 1, Binary = 2 }',
+      'pub bit_field WsHdr: u16 {',
+      '    pub fin: bool,',
+      '    _: 3 = 0,',
+      '    pub opcode: WsOp,',
+      '    pub len: u8[7],',
+      '    pub delta: i16[6],',
+      '}',
+      'pub bit_field PageEntry: u64 { pub pfn: u64[40], _: 24 = 0 }',
+      'extern "C" {',
+      '    @trusted pub let sys_ver: u32;',
+      '    pub var errno: i32;',
+      '}',
+      'pub struct RingBuf[T] { pub buf: [T; 8] }',
+      'impl[T: Copy] RingBuf[T] {',
+      '    pub subscript(i: usize): T {',
+      '        & => self.buf[i],',
+      '        &mut => &mut self.buf[i],',
+      '    }',
+      '}',
+      'impl RingBuf[u32] {',
+      '    pub subscript(i: usize, tag: bool): u32 {',
+      '        & { _ = tag; yield self.buf[i]; }',
+      '        &mut { _ = tag; yield &mut self.buf[i]; }',
+      '    }',
+      '}',
+      'pub fn stream_items[K: Equatable & Hash, D: str | &[u8], I: Iterator[Item = K]](',
+      '    id: WatchId,',
+      '    writer: &dyn Write,',
+      '    mut_writer: &mut dyn Write,',
+      '    raw_writer: *dyn Write,',
+      '    duplex: OwnPtr[dyn (Read & Write)],',
+      '    compact_duplex: OwnPtr[dyn(Read & Write)],',
+      '    nested_ptr: *Pair[Pair[u32, u32], u32],',
+      '    key: K,',
+      '    data: D,',
+      '    iter: I,',
+      '): u32 {',
+      '    let bit_slot = table[~MASK_CONST] + self.cells[~MASK_CONST];',
+      '    let generic_dyn = accept_view[&dyn Write](writer);',
+      '    _ = (mut_writer, raw_writer, duplex, compact_duplex, key, data, iter, bit_slot, generic_dyn);',
+      '    return id.0 + unsafe { nested_ptr.*.0.1 };',
+      '}',
+    ].join('\n');
+
+    const tokens = tokenizeNonWhitespace(getCorexGrammar(), dr31Snippet);
+    assertStrictCorexScopeInvariants('dr31-layout-bounds-subscript-extern', tokens);
+
+    // Tuple structs (`WatchId`, `Pair`), `pub(pkg)`, and `id.0`:
+    expect(findToken(tokens, 'transparent').leafScope).toBe('support.constant.attribute.corex');
+    expect(findToken(tokens, 'WatchId', 0).leafScope).toBe('entity.name.type.struct.corex');
+    expect(findToken(tokens, 'pkg').leafScope).toBe('storage.modifier.visibility.scope.corex');
+    expect(findToken(tokens, 'Pair').leafScope).toBe('entity.name.type.struct.corex');
+    expect(findToken(tokens, '0', 3).leafScope).toBe('constant.numeric.decimal.corex');
+
+    // Sub-width backed `enum WsOp: u8[4]` and `bit_field` `u8[7]`, `i16[6]`, `u64[40]` vs plain `u16`, `u64`, `&[u8]`:
+    expect(findToken(tokens, 'WsOp', 0).leafScope).toBe('entity.name.type.enum.corex');
+    expect(findToken(tokens, 'u8', 0).leafScope).toBe('storage.type.primitive.bitfield-host.corex');
+    expect(findToken(tokens, 'u16').leafScope).toBe('storage.type.primitive.corex');
+    expect(findToken(tokens, 'bool', 0).leafScope).toBe('storage.type.primitive.corex');
+    expect(findToken(tokens, '_', 0).leafScope).toBe('variable.language.self.corex');
+    expect(findToken(tokens, 'u8', 1).leafScope).toBe('storage.type.primitive.bitfield-host.corex');
+    expect(findToken(tokens, 'i16').leafScope).toBe('storage.type.primitive.bitfield-host.corex');
+    expect(findToken(tokens, 'u64', 0).leafScope).toBe('storage.type.primitive.corex');
+    expect(findToken(tokens, 'u64', 1).leafScope).toBe(
+      'storage.type.primitive.bitfield-host.corex'
+    );
+    expect(findToken(tokens, 'u8', 2).leafScope).toBe('storage.type.primitive.corex');
+
+    // `extern "C" { @trusted pub let sys_ver: u32; pub var errno: i32; }`:
+    expect(findToken(tokens, 'trusted').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'let').leafScope).toBe('keyword.declaration.variable.corex');
+    expect(findToken(tokens, 'sys_ver').leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'var').leafScope).toBe('storage.modifier.mutability.corex');
+    expect(findToken(tokens, 'errno').leafScope).toBe('variable.other.readwrite.corex');
+
+    // MVS `subscript` `& =>`, `&mut =>`, `& {`, and `&mut {` arms:
+    expect(findToken(tokens, '&', 0).leafScope).toBe('keyword.operator.borrow.subscript.corex');
+    expect(findToken(tokens, '&', 1).leafScope).toBe('keyword.operator.borrow.subscript.corex');
+    expect(findToken(tokens, 'mut', 0).leafScope).toBe('storage.modifier.mut.corex');
+    expect(findToken(tokens, '&', 3).leafScope).toBe('keyword.operator.borrow.subscript.corex');
+    expect(findToken(tokens, '&', 4).leafScope).toBe('keyword.operator.borrow.subscript.corex');
+    expect(findToken(tokens, 'mut', 2).leafScope).toBe('storage.modifier.mut.corex');
+
+    // Constraint lattice `[K: Equatable & Hash, D: str | &[u8], I: Iterator[Item = K]]` and `dyn`:
+    expect(findToken(tokens, 'Equatable').leafScope).toBe('support.type.group.corex');
+    expect(findToken(tokens, 'Hash').leafScope).toBe('entity.name.type.interface.corex');
+    expect(findToken(tokens, 'Iterator').leafScope).toBe('entity.name.type.interface.corex');
+    expect(findToken(tokens, 'Item').leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, 'dyn', 0).leafScope).toBe('storage.modifier.dyn.corex');
+    expect(findToken(tokens, 'dyn', 1).leafScope).toBe('storage.modifier.dyn.corex');
+    expect(findToken(tokens, 'dyn', 2).leafScope).toBe('storage.modifier.dyn.corex');
+    expect(findToken(tokens, 'dyn', 3).leafScope).toBe('storage.modifier.dyn.corex');
+    expect(findToken(tokens, 'dyn', 4).leafScope).toBe('storage.modifier.dyn.corex');
+    expect(findToken(tokens, 'dyn', 5).leafScope).toBe('storage.modifier.dyn.corex');
+    expect(findToken(tokens, 'table').leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'cells').leafScope).toBe('variable.other.property.corex');
+    expect(findToken(tokens, 'accept_view').leafScope).toBe('entity.name.function.corex');
+    expect(findToken(tokens, '0', 4).leafScope).toBe('constant.numeric.decimal.corex');
+    expect(findToken(tokens, '1', 1).leafScope).toBe('constant.numeric.decimal.corex');
+  });
+
+  it('scopes ADR-26C/26F @Type, @variant_*, @simd_store_unaligned, @ptr_eq, @bit_cast, .null, SW-035 f"…" :=, and 4 new lint slugs', () => {
+    const adr26AndSw035Snippet = [
+      '// corex check: expect(redundant-attr-some, unreachable-errdefer, redundant-modal-cast, redundant-bit-field-subwidth) -- Phase 11.4b rules',
+      '@expect(W0212, W0336, W0218, W0422, redundant-attr-some, unreachable-errdefer, redundant-modal-cast, redundant-bit-field-subwidth, reason: "parity")',
+      'pub fn reflect_and_format[E](',
+      '    comptime v_meta: VariantInfo,',
+      '    val_ref: &E,',
+      '    own val_own: E,',
+      '    simd_dst: *mut u32,',
+      '    vec_lanes: [u32; 4],',
+      '): *mut u8 {',
+      '    type Pay = @Type(v_meta.payload_ty_id);',
+      '    let init_pay = (@Type(v_meta.payload_ty_id)).default();',
+      '    let tag_idx = @variant_tag(val_ref);',
+      '    let field_opt = @variant_field[0, 0](val_ref);',
+      '    let built_val = @variant_init[E, 0](own init_pay);',
+      '    let extracted = @variant_extract[0](own val_own);',
+      '    unsafe { @simd_store_unaligned(simd_dst, vec_lanes); }',
+      '    let same_addr = @ptr_eq(val_ref, &built_val);',
+      '    let raw_bits = @bit_cast[u32](1.0_f32);',
+      '    @atomic_fence(.SeqCst);',
+      '    let legacy_variant = Action.Consume;',
+      '    let banner = f"{var msg: str := "hello:world":>16} {msg}";',
+      '    let guarded = f#"tag={prefix: str := "a}b":<8} ({prefix})"#;',
+      '    let matched_w = match (scrut: u32 := tag_idx) { val => val };',
+      '    let chained_w = (step_a := matched_w) > 0_u32 and (var step_b: u32 := step_a + 1_u32) > 1_u32;',
+      '    let built_rec = SpanPair { lo: (seed_lo: u32 := tag_idx), hi: seed_lo + 1_u32 };',
+      '    let deref_field = unsafe { holder_ptr.*.null };',
+      '    let null_a: *mut u8 = .null;',
+      '    let null_b = (*mut u8).null;',
+      '    _ = (tag_idx, field_opt, extracted, same_addr, raw_bits, legacy_variant, banner, guarded, chained_w, built_rec, deref_field, null_b);',
+      '    return null_a;',
+      '}',
+    ].join('\n');
+
+    const tokens = tokenizeNonWhitespace(getCorexGrammar(), adr26AndSw035Snippet);
+    assertStrictCorexScopeInvariants('adr26-sw035-intrinsics-lints', tokens);
+
+    // 4 new `Phase 11.4b` lint slugs in both directive comments and `@expect(…)`:
+    for (const newSlug of [
+      'redundant-attr-some',
+      'unreachable-errdefer',
+      'redundant-modal-cast',
+      'redundant-bit-field-subwidth',
+    ]) {
+      expect(findToken(tokens, newSlug, 0).leafScope).toBe('support.constant.lint-rule.corex');
+      expect(findToken(tokens, newSlug, 1).leafScope).toBe('support.constant.lint-rule.corex');
+    }
+
+    // `@Type(v_meta.payload_ty_id)` in type alias and parenthesized receiver positions:
+    expect(findToken(tokens, 'Type', 0).leafScope).toBe('support.type.builtin.corex');
+    expect(findToken(tokens, 'Type', 1).leafScope).toBe('support.type.builtin.corex');
+    expect(findToken(tokens, 'default').leafScope).toBe('entity.name.function.member.corex');
+
+    // Built-in reflection, SIMD, pointer, and bit-cast intrinsics:
+    for (const intrinsicName of [
+      'variant_tag',
+      'variant_field',
+      'variant_init',
+      'variant_extract',
+      'simd_store_unaligned',
+      'ptr_eq',
+      'bit_cast',
+      'atomic_fence',
+    ]) {
+      const intrinsicTok = findToken(tokens, intrinsicName);
+      expect(intrinsicTok.leafScope).toBe('support.function.builtin.intrinsic.corex');
+      expect(hasScopeMatching(intrinsicTok, 'storage.type.annotation.corex')).toBe(true);
+    }
+
+    // `.null` & `(*mut u8).null` vs `holder_ptr.*.null` field access, and `.Consume` NOT a built-in constant:
+    expect(findToken(tokens, 'null', 0).leafScope).toBe('variable.other.property.corex');
+    expect(findToken(tokens, 'null', 1).leafScope).toBe('constant.language.null.corex');
+    expect(findToken(tokens, 'null', 2).leafScope).toBe('constant.language.null.corex');
+    expect(findToken(tokens, 'scrut').leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'step_a', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'step_b', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'lo').leafScope).toBe('variable.other.property.corex');
+    expect(findToken(tokens, 'seed_lo', 0).leafScope).toBe('variable.other.readwrite.corex');
+    const consumeTok = findToken(tokens, 'Consume');
+    expect(hasScopeMatching(consumeTok, 'constant.language')).toBe(false);
+    expect(hasScopeMatching(consumeTok, 'support.constant')).toBe(false);
+
+    // `SW-035` bare `f"{var msg: str := "hello:world":>16} {msg}"` and guarded `f#"…"#`:
+    expect(findToken(tokens, 'var').leafScope).toBe('storage.modifier.mutability.corex');
+    expect(findToken(tokens, 'msg', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'msg', 1).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'str', 0).leafScope).toBe('storage.type.primitive.corex');
+    expect(findToken(tokens, ':=', 0).leafScope).toBe('keyword.operator.assignment.walrus.corex');
+    expect(findToken(tokens, 'hello:world').leafScope).toBe('string.quoted.double.corex');
+    expect(findToken(tokens, ':>16').leafScope).toBe('storage.type.format.corex');
+    expect(findToken(tokens, 'prefix', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'prefix', 1).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'str', 1).leafScope).toBe('storage.type.primitive.corex');
+    expect(findToken(tokens, ':=', 1).leafScope).toBe('keyword.operator.assignment.walrus.corex');
+    expect(findToken(tokens, 'a}b').leafScope).toBe('string.quoted.double.corex');
+    expect(findToken(tokens, ':<8').leafScope).toBe('storage.type.format.corex');
+  });
+
+  it('benchmarks 50,000-character Phase 11.4b adversarial ReDoS inputs in < 250 ms per line', () => {
+    const grammar = getCorexGrammar();
+    const adversarial114bLines = [
+      `let casts = (${'val as% u32 as u64 + '.repeat(2400)}0_u64) as| u32;`,
+      `pub fn bounds[${'T: Equatable & Hash | Copy, '.repeat(1800)}U: Iterator[Item = u8]]() {}`,
+      `pub bit_field Wide: u64 { ${'pub lane: u8[1], '.repeat(3000)}_: 1 = 0 }`,
+      `let sw035 = f"{var msg: ${'Map[str, u32] '.repeat(3600)}unclosed`,
+      `impl Grid { pub subscript(i: usize): u32 { ${'& => 0_u32, &mut => &mut self.cell, '.repeat(1450)} } }`,
+      `@expect(${'redundant-bit-field-subwidth, '.repeat(1700)}reason: "stress")`,
+    ];
+
+    for (const line50k of adversarial114bLines) {
+      expect(line50k.length).toBeGreaterThanOrEqual(50_000);
+      const startTime = performance.now();
+      const result = grammar.tokenizeLine(line50k, INITIAL);
+      const elapsed = performance.now() - startTime;
+      expect(result.stoppedEarly).toBe(false);
+      expect(elapsed).toBeLessThan(250);
     }
   });
 });

@@ -623,7 +623,7 @@
       "match": "#soa\\b"
     },
     "lint-rule-selectors": {
-      "comment": "Phase 11.4a 49 active lint rule slugs, W0xxx codes, and category selectors",
+      "comment": "Phase 11.4b 54 active lint rule slugs, W0xxx codes, and category selectors",
       "patterns": [
         {
           "name": "constant.other.lint-code.corex",
@@ -631,7 +631,7 @@
         },
         {
           "name": "support.constant.lint-rule.corex",
-          "match": "(?<![A-Za-z0-9_-])(?:ambiguous-unicode-text|ambient-dead-capability|bool-predicate-naming|clone-on-copy|collapsible-if|confusable-ident|conversion-prefix-mismatch|deprecated-use|exclusive-char-range-pattern|getter-prefix-noise|identical-operands|inlining-budget-exceeded|intra-package-barrel-import|line-too-long|manual-assign-or-swap|manual-orelse-or-try|missing-suppression-reason|multiline-or-pattern-guard|needless-bool-branch|needless-raw-string-hashes|needless-trailing-return|non-canonical-case|non-idiomatic-syntax|non-upper-hex-literal|noncanonical-import-locality|nondeterministic-sim-source|prefer-expect-over-allow|redundant-escape-sequence|redundant-literal-type|redundant-move-clone|redundant-private-contract|shadowed-binding|simplifiable-match|single-char-ident|single-use-temp|string-concat-in-loop|trivially-copy-pass-by-ref|ungrouped-numeric-literal|unicode-trojan-control|uninterpolated-fmt-braces|unit-expression-body|unreachable-pattern|unused-binding|unused-import|unused-mut-binding|unused-pkg-visibility|unused-region-alloc|unused-suppression|useless-format-string|vacated-projection-abort)(?![A-Za-z0-9_-])"
+          "match": "(?<![A-Za-z0-9_-])(?:ambiguous-unicode-text|ambient-dead-capability|bool-predicate-naming|clone-on-copy|collapsible-if|confusable-ident|conversion-prefix-mismatch|deprecated-use|exclusive-char-range-pattern|getter-prefix-noise|identical-operands|inlining-budget-exceeded|intra-package-barrel-import|line-too-long|manual-assign-or-swap|manual-orelse-or-try|missing-suppression-reason|multiline-or-pattern-guard|needless-bool-branch|needless-raw-string-hashes|needless-trailing-return|non-canonical-case|non-idiomatic-syntax|non-upper-hex-literal|noncanonical-import-locality|nondeterministic-sim-source|prefer-expect-over-allow|redundant-attr-some|redundant-bit-field-subwidth|redundant-escape-sequence|redundant-literal-type|redundant-modal-cast|redundant-move-clone|redundant-private-contract|shadowed-binding|simplifiable-match|single-char-ident|single-use-temp|string-concat-in-loop|trivially-copy-pass-by-ref|ungrouped-numeric-literal|unicode-trojan-control|uninterpolated-fmt-braces|unit-expression-body|unreachable-errdefer|unreachable-pattern|unused-binding|unused-import|unused-mut-binding|unused-pkg-visibility|unused-region-alloc|unused-suppression|useless-format-string|vacated-projection-abort)(?![A-Za-z0-9_-])"
         },
         {
           "name": "support.constant.lint-rule.corex",
@@ -680,6 +680,24 @@
             { "include": "#balanced-delimiters" },
             { "include": "#core-rules" }
           ]
+        },
+        {
+          "comment": "DR-26 ADR-26C compile-time type reification @Type(meta_id)",
+          "name": "meta.type.reify.corex",
+          "match": "(@)(Type)\\b",
+          "captures": {
+            "1": { "name": "punctuation.definition.annotation.corex" },
+            "2": { "name": "storage.type.annotation.corex support.type.builtin.corex" }
+          }
+        },
+        {
+          "comment": "All 84 built-in CoreX compiler intrinsics (IntrinsicKind 0..83)",
+          "name": "meta.intrinsic.corex",
+          "match": "(@)(align_of|as_bytes|atomic_cmpxchg|atomic_fence|atomic_load|atomic_rmw_add|atomic_rmw_sub|atomic_rmw_xchg|atomic_store|bit_cast|black_box|c_import|caller_location|compile_assert|compile_error|ctx_next_rng_seed|default_init|drop_in_place|drop_trace|embed_bytes|field|field_attr_lookup|fmt_write|forget|from_be_bytes|from_bytes|from_le_bytes|has_field|implements|memcpy|memmove|memset|panic|poll_reload|ptr_copy|ptr_copy_nonoverlapping|ptr_eq|ptr_read|ptr_write|simd_add|simd_and|simd_bitmask|simd_eq|simd_gt_s8|simd_load_unaligned|simd_lt_s8|simd_mul|simd_or|simd_reduce_add|simd_rotl|simd_rotr|simd_shl|simd_shl_u8|simd_shr|simd_shr_u8|simd_shuffle|simd_splat|simd_store_unaligned|simd_sub|simd_swizzle|simd_xor|size_of|slice_from_raw_parts|slice_from_raw_parts_mut|sqrt|str_from_utf8_unchecked|sys_exit|sys_mmap|sys_munmap|sys_write|tls_alloc_state|tls_scratch_ptr|to_be_bytes|to_le_bytes|trap|type_info|type_info_id|type_name|variant_extract|variant_field|variant_init|variant_tag|view_bytes|wasm_memory_grow)\\b",
+          "captures": {
+            "1": { "name": "punctuation.definition.annotation.corex" },
+            "2": { "name": "storage.type.annotation.corex support.function.builtin.intrinsic.corex" }
+          }
         },
         {
           "name": "meta.annotation.corex",
@@ -1594,8 +1612,16 @@
           ]
         },
         {
-          "comment": "Struct, union, bit_field, and trait declarations",
-          "match": "\\b(struct|union|bit_field|trait)[ \\t]+([A-Z][A-Za-z0-9_]*)\\b",
+          "comment": "Struct and tuple-struct declarations: struct Name { … } and struct Name[T](vis T);",
+          "match": "\\b(struct)[ \\t]+([A-Z][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "keyword.declaration.struct.corex" },
+            "2": { "name": "entity.name.type.corex entity.name.type.struct.corex" }
+          }
+        },
+        {
+          "comment": "Union, bit_field, and trait declarations",
+          "match": "\\b(union|bit_field|trait)[ \\t]+([A-Z][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": { "name": "keyword.declaration.type.corex" },
             "2": { "name": "entity.name.type.corex" }
@@ -1701,6 +1727,49 @@
           ]
         },
         {
+          "comment": "DR-31 ADR-31D MVS & and &mut subscript accessor arms",
+          "match": "(&)(?:[ \\t]*(mut)\\b)?(?=[ \\t]*(?:=>|\\{))",
+          "captures": {
+            "1": { "name": "keyword.operator.borrow.corex keyword.operator.borrow.subscript.corex" },
+            "2": { "name": "storage.modifier.mutability.corex storage.modifier.mut.corex" }
+          }
+        },
+        {
+          "comment": "Typed pattern sub-binding and SW-035 walrus binding ([var | & | &mut] x: T := expr)",
+          "begin": "(?:\\b(var)[ \\t]+|(&)(?:[ \\t]*(mut)[ \\t]+|[ \\t]*))?\\b(?!(?:self|true|false|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)([a-z_][a-z0-9_]*)[ \\t]*(:)(?!=)(?=(?>(?:[^;:\\r\\n,\\(\\)\\[\\]\\{\\}]+|:(?!=)|\\([^;\\r\\n\\(\\)]*\\)|\\[[^;\\r\\n\\[\\]]*\\])*):=)",
+          "beginCaptures": {
+            "1": { "name": "storage.modifier.mutability.corex" },
+            "2": { "name": "keyword.operator.borrow.corex" },
+            "3": { "name": "storage.modifier.mutability.corex" },
+            "4": { "name": "variable.other.readwrite.corex" },
+            "5": { "name": "punctuation.separator.type.corex" }
+          },
+          "end": "(:=)|(?=[;\\r\\n\\{\\}])|(?=$)",
+          "endCaptures": {
+            "1": { "name": "keyword.operator.assignment.walrus.corex" }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#attributes" },
+            { "include": "#contextual-keywords" },
+            { "include": "#types-and-constants" },
+            { "include": "#balanced-brackets" },
+            { "include": "#balanced-parens" },
+            { "include": "#core-rules" }
+          ]
+        },
+        {
+          "comment": "Untyped pattern sub-binding ([var | & | &mut] x := Pat) and SW-035 walrus binding ([var] x := expr)",
+          "match": "(?:\\b(var)[ \\t]+|(&)(?:[ \\t]*(mut)[ \\t]+|[ \\t]*))?\\b(?!(?:self|true|false|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)([a-z_][a-z0-9_]*)[ \\t]*(:=)",
+          "captures": {
+            "1": { "name": "storage.modifier.mutability.corex" },
+            "2": { "name": "keyword.operator.borrow.corex" },
+            "3": { "name": "storage.modifier.mutability.corex" },
+            "4": { "name": "variable.other.readwrite.corex" },
+            "5": { "name": "keyword.operator.assignment.walrus.corex" }
+          }
+        },
+        {
           "comment": "Local immutable binding: let name",
           "match": "\\b(let)[ \\t]+([a-z_][a-z0-9_]*)\\b",
           "captures": {
@@ -1714,18 +1783,6 @@
           "captures": {
             "1": { "name": "storage.modifier.mutability.corex" },
             "2": { "name": "variable.other.readwrite.corex" }
-          }
-        },
-        {
-          "comment": "Pattern sub-binding ([var | & | &mut] x := Pat) and condition walrus binding (n [: T] := expr)",
-          "match": "(?:\\b(var)[ \\t]+|(&)(?:[ \\t]*(mut)[ \\t]+|[ \\t]*))?\\b([a-z_][a-z0-9_]*)(?:[ \\t]*(:)(?!=)(?=(?>(?:[^;:\\r\\n,\\(\\)\\{\\}]|\\([^;\\r\\n\\(\\)]*\\))*):=)|[ \\t]*(:=))",
-          "captures": {
-            "1": { "name": "storage.modifier.mutability.corex" },
-            "2": { "name": "keyword.operator.borrow.corex" },
-            "3": { "name": "storage.modifier.mutability.corex" },
-            "4": { "name": "variable.other.readwrite.corex" },
-            "5": { "name": "punctuation.separator.type.corex" },
-            "6": { "name": "keyword.operator.assignment.walrus.corex" }
           }
         }
       ]
@@ -1839,13 +1896,6 @@
           }
         },
         {
-          "comment": "Subscript mutable projection arm: inout { yield &mut …; }",
-          "match": "(?:^[ \\t]*+|(?<=[\\{\\}])[ \\t]*)(inout)(?=[ \\t]*\\{)",
-          "captures": {
-            "1": { "name": "keyword.declaration.subscript.inout.corex" }
-          }
-        },
-        {
           "comment": "DR-32 slice-rest subslice borrow capture: [h, ..&mid, t] and [h, ..&mut mid, t]",
           "match": "(?<=\\.\\.)(&)(?:[ \\t]*(mut)\\b)?",
           "captures": {
@@ -1854,25 +1904,33 @@
           }
         },
         {
-          "comment": "Distinct nominal type wrapper: type Id = distinct u64;",
-          "match": "(?<!==|!=|<=|>=)(?<==)[ \\t]*(distinct)(?=[ \\t]+(?:[~&*\\[@\\(|]|[A-Za-z_][A-Za-z0-9_]*\\b))",
+          "comment": "DR-31 ADR-31B dynamic trait object modifier: &dyn Write, *dyn Write, OwnPtr[dyn (Read & Write)]",
+          "match": "\\b(dyn)\\b(?=[ \\t]+(?:\\(|(?:[a-z_][a-z0-9_]*+\\.)*+[A-Z][A-Za-z0-9_]*)|\\([ \\t]*(?:[A-Z]|(?:[a-z_][a-z0-9_]*+\\.)++[A-Z]))",
           "captures": {
-            "1": { "name": "storage.modifier.distinct.corex" }
+            "1": { "name": "storage.modifier.corex storage.modifier.dyn.corex" }
           }
         },
         {
-          "comment": "Bind-many Type Group (any) and dynamic trait object (dyn) modifiers",
-          "match": "\\b(any|dyn)(?=[ \\t]+(?:\\(|(?:[a-z_][a-z0-9_]*+\\.)*+[A-Z][A-Za-z0-9_]*|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b))",
+          "comment": "Retired DR-22 / DR-31 inout parameter and subscript modifier (E0221 / E0259)",
+          "name": "invalid.illegal.retired-inout.corex",
+          "match": "\\binout\\b"
+        },
+        {
+          "comment": "Retired DR-31 distinct nominal wrapper keyword (E0258)",
+          "match": "(?<!==|!=|<=|>=)(?<==)[ \\t]*\\b(distinct)\\b(?=[ \\t]+(?:[~&*\\[@\\(|]|(?!(?:and|or|is|as|in|orelse|catch|where)\\b)[A-Za-z_][A-Za-z0-9_]*\\b))",
           "captures": {
-            "1": { "name": "storage.modifier.type.corex" }
+            "1": { "name": "invalid.illegal.retired-distinct.corex" }
           }
         },
         {
-          "comment": "Extern static item: extern \"C\" { static mut errno: c_int; }",
-          "match": "\\b(static)(?=[ \\t]+(?:mut[ \\t]+)?[A-Za-z_][A-Za-z0-9_]*[ \\t]*:)",
-          "captures": {
-            "1": { "name": "keyword.declaration.static.corex" }
-          }
+          "comment": "Retired DR-31 any existential/type-group modifier (E0454)",
+          "name": "invalid.illegal.retired-any.corex",
+          "match": "\\bany\\b(?=[ \\t]+(?:[A-Z&*\\(]|(?:[a-z_][a-z0-9_]*+\\.)++[A-Z]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b))"
+        },
+        {
+          "comment": "Retired DR-31 static / static mut global declaration keyword (E0259)",
+          "name": "invalid.illegal.retired-static.corex",
+          "match": "\\bstatic\\b(?=[ \\t]+(?:mut\\b|(?!(?:and|or|is|as|in|orelse|catch|where)\\b)[A-Za-z_]))"
         }
       ]
     },
@@ -1968,10 +2026,11 @@
           "match": "\\b(?:if|else|match|for|in|while|loop|return|yield|defer|errdefer|catch|orelse|with|unreachable|use)\\b"
         },
         {
-          "comment": "Word-based boolean, pattern, and cast operators",
+          "comment": "Word-based boolean and pattern operators",
           "name": "keyword.operator.word.corex",
-          "match": "\\b(?:and|or|not|is|as)\\b"
+          "match": "\\b(?:and|or|not|is)\\b"
         },
+        { "include": "#operators-modal-cast" },
         {
           "comment": "Remaining declaration keywords when not matched by header rules",
           "name": "keyword.declaration.corex",
@@ -2022,7 +2081,14 @@
     "types-and-constants": {
       "patterns": [
         {
-          "comment": "All 20 built-in CoreX primitive types (TokenKind.prim_type = 50)",
+          "comment": "DR-31 ADR-31C sub-width bit_field and backed-enum host primitive: u8[7], i16[6], u64[40]",
+          "match": "\\b([ui](?:8|16|32|64|128))(?=[ \\t]*\\[)",
+          "captures": {
+            "1": { "name": "storage.type.primitive.corex storage.type.primitive.bitfield-host.corex" }
+          }
+        },
+        {
+          "comment": "All 20 built-in CoreX primitive types (TokenKind.prim_type = 49)",
           "name": "storage.type.primitive.corex",
           "match": "\\b(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\b"
         },
@@ -2052,11 +2118,11 @@
           "match": "\\b(?:Arbitrary|AutoDrop|Clone|Debug|Default|Deserialize|Display|Drop|From|FromError|Future|Hash|Hasher|Iterator|Send|Serialize|Sync)\\b"
         },
         {
-          "comment": "DR-26 contextual raw-pointer .null constant",
-          "match": "(?<![A-Za-z0-9_.\\)\\]\\?])(\\.)(null)\\b",
+          "comment": "DR-26 ADR-26F contextual and typed raw-pointer .null constant",
+          "match": "(?<![A-Za-z0-9_.\\]\\?\\*])(\\.)(null)\\b(?![ \\t]*[\\(\\[])",
           "captures": {
             "1": { "name": "punctuation.accessor.dot.corex" },
-            "2": { "name": "constant.language.null-ptr.corex" }
+            "2": { "name": "constant.language.null-ptr.corex constant.language.null.corex" }
           }
         },
         {
@@ -2089,8 +2155,8 @@
       ]
     },
     "tuple-projection": {
-      "comment": "Tuple index projection tup.0.1.2",
-      "match": "(?<=[A-Za-z0-9_\\)\\]\\?])(\\.)([0-9]+)(?![0-9A-Za-z_])",
+      "comment": "Tuple index projection tup.0.1.2 and ptr.*.0",
+      "match": "(?<=[A-Za-z0-9_\\)\\]\\?\\*])(\\.)([0-9]+)(?![0-9A-Za-z_])",
       "captures": {
         "1": { "name": "punctuation.accessor.dot.corex" },
         "2": { "name": "constant.numeric.decimal.corex" }
@@ -2137,7 +2203,7 @@
         },
         {
           "comment": "Method or associated function call: .method(…) or .method[TypeArgs](…)",
-          "match": "(?<!\\.)(\\.)([a-z_][a-z0-9_]*)(?=[ \\t]*(?:\\(|\\[(?:const\\b|@soa\\b|(?:any|dyn)[ \\t]+|&(?:[ \\t]*(?:mut\\b|out\\b|@soa\\b)|[\\[*\\(A-Z]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b)|own\\b|\\*|~[ \\t]*[A-Z]|\\||(?:unsafe|extern|fn)\\b|\\([ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|\\[[ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|Self|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b(?![ \\t]*\\.)|(?:[a-z_][a-z0-9_]*+\\.)*+(?:[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)[ \\t]*(?:[\\],?\\[|!+]|is\\b))))",
+          "match": "(?<!\\.)(\\.)([a-z_][a-z0-9_]*)(?=[ \\t]*(?:\\(|\\[(?:const\\b|(?:@soa|@Type)\\b|dyn(?:[ \\t]+|\\()|&(?:[ \\t]*(?:mut\\b|out\\b|dyn\\b|(?:@soa|@Type)\\b)|[\\[*\\(A-Z]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b)|own\\b|\\*|\\||(?:unsafe|extern|fn)\\b|\\([ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|\\[[ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|Self|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b(?![ \\t]*\\.)|(?:[a-z_][a-z0-9_]*+\\.)*+(?:[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)[ \\t]*(?:[\\],?\\[|!&=]|:(?!=)))))",
           "captures": {
             "1": { "name": "punctuation.accessor.dot.corex" },
             "2": { "name": "entity.name.function.member.corex" }
@@ -2146,7 +2212,7 @@
         {
           "comment": "Free function call: func(…) or func[TypeArgs](…)",
           "name": "entity.name.function.corex",
-          "match": "\\b([a-z_][a-z0-9_]*)(?=[ \\t]*(?:\\(|\\[(?:const\\b|@soa\\b|(?:any|dyn)[ \\t]+|&(?:[ \\t]*(?:mut\\b|out\\b|@soa\\b)|[\\[*\\(A-Z]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b)|own\\b|\\*|~[ \\t]*[A-Z]|\\||(?:unsafe|extern|fn)\\b|\\([ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|\\[[ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|Self|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b(?![ \\t]*\\.)|(?:[a-z_][a-z0-9_]*+\\.)*+(?:[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)[ \\t]*(?:[\\],?\\[|!+]|is\\b))))"
+          "match": "\\b([a-z_][a-z0-9_]*)(?=[ \\t]*(?:\\(|\\[(?:const\\b|(?:@soa|@Type)\\b|dyn(?:[ \\t]+|\\()|&(?:[ \\t]*(?:mut\\b|out\\b|dyn\\b|(?:@soa|@Type)\\b)|[\\[*\\(A-Z]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b)|own\\b|\\*|\\||(?:unsafe|extern|fn)\\b|\\([ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|\\[[ \\t]*(?:[A-Z&*@\\(\\[]|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)|(?:i128|i64|i32|i16|i8|isize|u128|u64|u32|u16|u8|usize|f32|f64|bool|char|str|unit|never|opaque|Self|c_schar|c_uchar|c_char|c_ushort|c_short|c_uint|c_int|c_ulonglong|c_longlong|c_ulong|c_long|c_longdouble|c_void)\\b(?![ \\t]*\\.)|(?:[a-z_][a-z0-9_]*+\\.)*+(?:[A-Z][A-Z0-9]*+[a-z][A-Za-z0-9]*+|[A-Z][0-9]*)[ \\t]*(?:[\\],?\\[|!&=]|:(?!=)))))"
         },
         {
           "comment": "Module path chain before .Type or .CONST: pkg_mod.sub.Widget, limits.MAX_SLOTS",
@@ -2183,8 +2249,17 @@
         }
       ]
     },
+    "operators-modal-cast": {
+      "comment": "DR-31 ADR-31A modal value cast operators: as, as%, as|, as?",
+      "match": "\\b(as)\\b(%|\\||\\?)?",
+      "captures": {
+        "1": { "name": "keyword.operator.cast.corex" },
+        "2": { "name": "keyword.operator.cast.mode.corex" }
+      }
+    },
     "operators": {
       "patterns": [
+        { "include": "#operators-modal-cast" },
         {
           "comment": "C variadic parameter ellipsis ...",
           "name": "keyword.operator.variadic.corex",
