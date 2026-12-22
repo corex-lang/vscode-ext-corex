@@ -5,11 +5,11 @@
     <br>
     CoreX for VS Code
     <br><br>
-    <a href="https://open-vsx.org/extension/corex-lang/corex"><img src="https://svg.xul.is/badge/ovsx/corex-lang/corex/v?color=indigo" /></a>
-    <a href="https://open-vsx.org/extension/corex-lang/corex"><img src="https://svg.xul.is/badge/ovsx/corex-lang/corex/dt?color=indigo" /></a>
-    <a href="https://github.com/corex-lang/vscode-ext-corex/blob/main/LICENSE"><img src="https://svg.xul.is/badge/License/MIT*?variant=3&color=neutral&icon=scale" /></a>
-    <a href="https://github.com/corex-lang/vscode-ext-corex/commits"><img src="https://svg.xul.is/badge/gh/corex-lang/vscode-ext-corex/commit?variant=3&color=neutral" /></a>
-    <a href="https://github.com/sponsors/xulbux"><img src="https://svg.xul.is/badge/Sponsor?variant=2&color=rose&icon=heart&anim=pulse" /></a>
+    <a href="https://open-vsx.org/extension/corex-lang/corex"><img src="https://svg.nx.fo/badge/ovsx/corex-lang/corex/v?color=indigo" /></a>
+    <a href="https://open-vsx.org/extension/corex-lang/corex"><img src="https://svg.nx.fo/badge/ovsx/corex-lang/corex/dt?color=indigo" /></a>
+    <a href="https://github.com/corex-lang/vscode-ext-corex/blob/main/LICENSE"><img src="https://svg.nx.fo/badge/License/MIT*?variant=3&color=neutral&icon=scale" /></a>
+    <a href="https://github.com/corex-lang/vscode-ext-corex/commits"><img src="https://svg.nx.fo/badge/gh/corex-lang/vscode-ext-corex/commit?variant=3&color=neutral" /></a>
+    <a href="https://github.com/sponsors/xulbux"><img src="https://svg.nx.fo/badge/Sponsor?variant=2&color=rose&icon=heart&anim=pulse" /></a>
   </h1>
   <h3>Official CoreX language support with syntax highlighting, IntelliSense, diagnostics, and formatting.</h3>
   <br><br>
@@ -25,7 +25,7 @@ Syntax highlighting works out of the box, while installing the **`corex` toolcha
 <br>
 <br>
 
-## <a href="#installation"><img src="https://svg.xul.is/icon/package?size=32&stroke=2" align="left" /></a>Installation
+## <a href="#installation"><img src="https://svg.nx.fo/icon/package?size=32&stroke=2" align="left" /></a>Installation
 
 Search for **CoreX** in the VS Code extensions panel, or install via the command line:
 
@@ -37,7 +37,7 @@ Syntax highlighting is active immediately. For live diagnostics, IntelliSense, n
 
 <br>
 
-## <a href="#features"><img src="https://svg.xul.is/icon/zap?size=32&stroke=2" align="left" /></a>Features
+## <a href="#features"><img src="https://svg.nx.fo/icon/zap?size=32&stroke=2" align="left" /></a>Features
 
 | Feature | Description |
 | :------ | :---------- |
@@ -51,7 +51,7 @@ Syntax highlighting is active immediately. For live diagnostics, IntelliSense, n
 
 <br>
 
-## <a href="#semantic-token-modifiers"><img src="https://svg.xul.is/icon/palette?size=32&stroke=2" align="left" /></a>Semantic Token Modifiers
+## <a href="#semantic-token-modifiers"><img src="https://svg.nx.fo/icon/palette?size=32&stroke=2" align="left" /></a>Semantic Token Modifiers
 
 CoreX extends VS Code's standard semantic token set with five language-specific modifiers that themes and `editor.semanticTokenColorCustomizations` rules can target directly:
 
@@ -65,7 +65,7 @@ CoreX extends VS Code's standard semantic token set with five language-specific 
 
 <br>
 
-## <a href="#configuration"><img src="https://svg.xul.is/icon/settings?size=32&stroke=2" align="left" /></a>Configuration
+## <a href="#configuration"><img src="https://svg.nx.fo/icon/settings?size=32&stroke=2" align="left" /></a>Configuration
 
 You can customize the extension in your `settings.json` (user or workspace):
 
@@ -81,7 +81,7 @@ You can customize the extension in your `settings.json` (user or workspace):
 
 <br>
 
-## <a href="#commands"><img src="https://svg.xul.is/icon/terminal?size=32&stroke=2" align="left" /></a>Commands
+## <a href="#commands"><img src="https://svg.nx.fo/icon/terminal?size=32&stroke=2" align="left" /></a>Commands
 
 Open the Command Palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>F1</kbd>) to run the built-in CoreX commands:
 
@@ -92,7 +92,7 @@ Open the Command Palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>
 
 <br>
 
-## <a href="#recommended-settings"><img src="https://svg.xul.is/icon/sliders-horizontal?size=32&stroke=2" align="left" /></a>Recommended Settings
+## <a href="#recommended-settings"><img src="https://svg.nx.fo/icon/sliders-horizontal?size=32&stroke=2" align="left" /></a>Recommended Settings
 
 For the best CoreX editing experience, add the following options to your `settings.json` (pairs great with [**Isolux Theme**](https://open-vsx.org/extension/xulbux/theme-isolux)):
 
@@ -115,7 +115,7 @@ For the best CoreX editing experience, add the following options to your `settin
 <br>
 <br>
 
-## <a href="#troubleshooting"><img src="https://svg.xul.is/icon/bug?size=32&stroke=2" align="left" /></a>Troubleshooting
+## <a href="#troubleshooting"><img src="https://svg.nx.fo/icon/bug?size=32&stroke=2" align="left" /></a>Troubleshooting
 
 If live diagnostics, navigation, or formatting aren't working as expected, check the extension output:
 
@@ -131,7 +131,7 @@ If live diagnostics, navigation, or formatting aren't working as expected, check
 
 ## Enjoying this extension?&numsp;Have suggestions?
 
-Please consider giving a [![star](https://svg.xul.is/icon/star?size=20&anim=shake)](https://github.com/corex-lang/vscode-ext-corex) on [**GitHub**](https://github.com/corex-lang/vscode-ext-corex) or leaving a review on [**Open VSX**](https://open-vsx.org/extension/corex-lang/corex) or the [**Visual Studio Marketplace**](https://marketplace.visualstudio.com/items?itemName=corex-lang.corex).
+Please consider giving a [![star](https://svg.nx.fo/icon/star?size=20&anim=shake)](https://github.com/corex-lang/vscode-ext-corex) on [**GitHub**](https://github.com/corex-lang/vscode-ext-corex) or leaving a review on [**Open VSX**](https://open-vsx.org/extension/corex-lang/corex) or the [**Visual Studio Marketplace**](https://marketplace.visualstudio.com/items?itemName=corex-lang.corex).
 
 <br>
 <br>

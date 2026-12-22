@@ -16,8 +16,8 @@
     "syntax",
     "systems"
   ],
-  "author": { "name": "XulbuX", "email": "hi@xul.is" },
-  "maintainers": ["XulbuX <hi@xul.is>"],
+  "author": { "name": "XulbuX", "email": "hi@nx.fo" },
+  "maintainers": ["XulbuX <hi@nx.fo>"],
   "publisher": "corex-lang",
   "bugs": { "url": "https://github.com/corex-lang/vscode-ext-corex/issues" },
   "repository": { "type": "git", "url": "https://github.com/corex-lang/vscode-ext-corex" },
