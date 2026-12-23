@@ -244,7 +244,7 @@ export interface LspDiagnosticOptions {
 export interface LspCompletionOptions {
   /** Whether `completionItem/resolve` is supported. */
   readonly resolveProvider?: boolean;
-  /** Single-character completion triggers (`['.', '@', ':', '/', '^']`). */
+  /** Single-character completion triggers (`['.', '@', ':', '/', '^', '=', '!', '?', '[']`). */
   readonly triggerCharacters?: readonly string[];
 }
 
@@ -501,8 +501,12 @@ export interface LspCompletionItem {
   readonly detail?: string;
   /** Optional documentation string or Markdown block. */
   readonly documentation?: string | LspMarkupContent;
+  /** Optional filter string matched by the editor against the replaced prefix range. */
+  readonly filterText?: string;
   /** Optional replacement text when different from `label`. */
   readonly insertText?: string;
+  /** Optional `InsertTextFormat` (`1 = PlainText`, `2 = Snippet`). */
+  readonly insertTextFormat?: 1 | 2;
   /** 1-based LSP `CompletionItemKind` (`1..25`; subtract `1` for `vscode.CompletionItemKind`). */
   readonly kind?: number;
   /** Primary completion label inserted on acceptance. */

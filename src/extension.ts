@@ -126,6 +126,7 @@ import {
   showOutputChannel,
   SignatureHelp,
   SignatureInformation,
+  SnippetString,
   SymbolInformation,
   TextEdit,
   ThemeColor,
@@ -1563,6 +1564,7 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
                 ? new CompletionList(
                     (rawValue.items as readonly LspCompletionItem[]).map((item, i) => {
                       const te = item.textEdit;
+                      const ins = te?.newText ?? item.insertText;
                       return assignProps(
                         new CompletionItem(
                           item.label,
@@ -1572,7 +1574,11 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
                           additionalTextEdits: mapEditList(item.additionalTextEdits),
                           detail: item.detail,
                           documentation: toVsDoc(item.documentation),
-                          insertText: te?.newText ?? item.insertText,
+                          filterText: item.filterText,
+                          insertText:
+                            item.insertTextFormat === 2
+                              ? new SnippetString(ins ?? item.label)
+                              : ins,
                           range: te && toVsRange(te.range),
                           sortText: `${1e5 + i}`,
                           tags: pickTags<CompletionItemTag>(item.tags),
@@ -1582,7 +1588,7 @@ function reconcileSession(mode?: 1 | 2): Promise<LspClientSession | undefined> {
                     rawValue.isIncomplete as boolean | undefined
                   )
                 : null,
-            ...'.@:/^'
+            ...'.@:/^=!?['
           ),
           registerDocProvider(
             'SignatureHelp',

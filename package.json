@@ -107,6 +107,10 @@
             "support.constant.lint-rule.corex",
             "constant.other.lint-code.corex"
           ],
+          "enumMember.documentation": [
+            "entity.name.type.enum-member.documentation.corex",
+            "variable.other.enummember.corex"
+          ],
           "keyword.async": ["keyword.control.async.corex", "keyword.control.corex"],
           "keyword.unsafe": ["storage.modifier.unsafe.corex", "keyword.other.unsafe.corex"],
           "macro.attribute": [
@@ -139,6 +143,10 @@
             "variable.language.self.corex",
             "variable.language"
           ],
+          "parameter.documentation": [
+            "variable.parameter.documentation.corex",
+            "variable.parameter.corex"
+          ],
           "property": [
             "variable.other.property.corex",
             "variable.other.property"
@@ -150,6 +158,10 @@
           "type.defaultLibrary": [
             "storage.type.primitive.corex",
             "support.type.corex"
+          ],
+          "typeParameter.documentation": [
+            "entity.name.type.parameter.documentation.corex",
+            "entity.name.type.corex"
           ],
           "variable.readonly.static": [
             "variable.other.constant.corex",

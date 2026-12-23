@@ -275,8 +275,6 @@
     },
     "balanced-delimiters": {
       "patterns": [
-        { "include": "#comments" },
-        { "include": "#strings" },
         { "include": "#balanced-parens" },
         { "include": "#balanced-brackets" },
         { "include": "#balanced-braces" }
@@ -569,6 +567,32 @@
             "2": { "name": "markup.heading.markdown.corex" }
           }
         },
+        {
+          "match": "(\\[)((?>[^\\]\\r\\n]+))(\\]\\()((?>[^\\)\\s\\r\\n]+))(\\))",
+          "captures": {
+            "1": { "name": "punctuation.definition.comment.corex" },
+            "2": { "name": "comment.raw.markdown.corex" },
+            "3": { "name": "punctuation.definition.comment.corex" },
+            "4": { "name": "markup.underline.link.markdown.corex" },
+            "5": { "name": "punctuation.definition.comment.corex" }
+          }
+        },
+        {
+          "comment": "GFM task-list checkbox (- [x], * [X], 1. [ ]): never highlighted as an intra-doc [x] symbol link",
+          "match": "\\G[ \\t]*(?:>[ \\t]*)*(?:[-*+]|[0-9]{1,9}[.)])[ \\t]+\\[[ xX]\\](?=[ \\t]|$)"
+        },
+        {
+          "comment": "DR-27 casing-disambiguated intra-doc symbol link: [SymbolPath] or [`SymbolPath`]",
+          "name": "meta.link.symbol.intra-doc.corex",
+          "match": "(\\[)(`?)((?:\\.\\.?/)?[A-Za-z_][A-Za-z0-9_]*+(?:[/.][A-Za-z_][A-Za-z0-9_]*+)*+)(\\2)(\\])(?![(:\\[])",
+          "captures": {
+            "1": { "name": "punctuation.definition.link.symbol.begin.corex" },
+            "2": { "name": "punctuation.definition.raw.markdown.corex" },
+            "3": { "name": "entity.name.reference.symbol.documentation.corex" },
+            "4": { "name": "punctuation.definition.raw.markdown.corex" },
+            "5": { "name": "punctuation.definition.link.symbol.end.corex" }
+          }
+        },
         { "include": "#comment-inline-formatting" },
         {
           "name": "constant.character.escape.markdown.corex",
@@ -582,23 +606,70 @@
         { "include": "#doc-prose-markdown" }
       ]
     },
-    "item-doc-markdown": {
+    "doc-structured-entries": {
       "patterns": [
-        { "include": "#doc-fenced-blocks" },
+        {
+          "comment": "DR-27 generic type or const parameter entry: /| : T: description or /| : MAX_CAP: description",
+          "match": "\\G ?(:)( ?)([A-Z][A-Za-z0-9_]*+)( ?)(:)(?=[ \\t]|$)",
+          "captures": {
+            "1": { "name": "keyword.operator.documentation.param.begin.corex" },
+            "3": { "name": "entity.name.type.parameter.documentation.corex" },
+            "5": { "name": "punctuation.separator.documentation.param.end.corex" }
+          }
+        },
+        {
+          "comment": "DR-27 value parameter entry: /| : param: description",
+          "match": "\\G ?(:)( ?)([a-z_][a-z0-9_]*+)( ?)(:)(?=[ \\t]|$)",
+          "captures": {
+            "1": { "name": "keyword.operator.documentation.param.begin.corex" },
+            "3": { "name": "variable.parameter.documentation.corex" },
+            "5": { "name": "punctuation.separator.documentation.param.end.corex" }
+          }
+        },
         {
           "comment": "DR-29 canonical return docstring entry: /| => description",
-          "match": "\\G[ \\t]*(=>)(?= |$)",
+          "match": "\\G ?(=>)(?=[ \\t]|$)",
           "captures": {
             "1": { "name": "keyword.operator.documentation.return.corex" }
           }
         },
         {
           "comment": "DR-29 retired return docstring sigil: /| -> description",
-          "match": "\\G[ \\t]*(->)(?= |$)",
+          "match": "\\G ?(->)(?=[ \\t]|$)",
           "captures": {
             "1": { "name": "invalid.deprecated.documentation.retired-arrow.corex" }
           }
         },
+        {
+          "comment": "DR-27 error-variant entry: /| ! Variant: description or /| ! Outer.Inner: description",
+          "match": "\\G ?(!)( ?)([A-Z][A-Za-z0-9_]*+(?:\\.[A-Z][A-Za-z0-9_]*+)*+)( ?)(:)(?=[ \\t]|$)",
+          "captures": {
+            "1": { "name": "keyword.operator.documentation.error.corex" },
+            "3": { "name": "entity.name.type.enum-member.documentation.corex" },
+            "5": { "name": "punctuation.separator.documentation.error.end.corex" }
+          }
+        },
+        {
+          "comment": "DR-27 optional .None condition entry: /| ? description",
+          "match": "\\G ?(\\?)(?=[ \\t]|$)",
+          "captures": {
+            "1": { "name": "keyword.operator.documentation.optional.corex" }
+          }
+        },
+        {
+          "comment": "DR-27 caller safety precondition entry: /| unsafe: description",
+          "match": "\\G ?(unsafe)(:)(?=[ \\t]|$)",
+          "captures": {
+            "1": { "name": "storage.modifier.unsafe.documentation.corex" },
+            "2": { "name": "punctuation.separator.documentation.unsafe.end.corex" }
+          }
+        }
+      ]
+    },
+    "item-doc-markdown": {
+      "patterns": [
+        { "include": "#doc-fenced-blocks" },
+        { "include": "#doc-structured-entries" },
         { "include": "#doc-prose-markdown" }
       ]
     },
@@ -623,7 +694,7 @@
       "match": "#soa\\b"
     },
     "lint-rule-selectors": {
-      "comment": "Phase 11.4b 54 active lint rule slugs, W0xxx codes, and category selectors",
+      "comment": "Phase 11.4c 64 active lint rule slugs, W0xxx codes, and category selectors",
       "patterns": [
         {
           "name": "constant.other.lint-code.corex",
@@ -631,7 +702,7 @@
         },
         {
           "name": "support.constant.lint-rule.corex",
-          "match": "(?<![A-Za-z0-9_-])(?:ambiguous-unicode-text|ambient-dead-capability|bool-predicate-naming|clone-on-copy|collapsible-if|confusable-ident|conversion-prefix-mismatch|deprecated-use|exclusive-char-range-pattern|getter-prefix-noise|identical-operands|inlining-budget-exceeded|intra-package-barrel-import|line-too-long|manual-assign-or-swap|manual-orelse-or-try|missing-suppression-reason|multiline-or-pattern-guard|needless-bool-branch|needless-raw-string-hashes|needless-trailing-return|non-canonical-case|non-idiomatic-syntax|non-upper-hex-literal|noncanonical-import-locality|nondeterministic-sim-source|prefer-expect-over-allow|redundant-attr-some|redundant-bit-field-subwidth|redundant-escape-sequence|redundant-literal-type|redundant-modal-cast|redundant-move-clone|redundant-private-contract|shadowed-binding|simplifiable-match|single-char-ident|single-use-temp|string-concat-in-loop|trivially-copy-pass-by-ref|ungrouped-numeric-literal|unicode-trojan-control|uninterpolated-fmt-braces|unit-expression-body|unreachable-errdefer|unreachable-pattern|unused-binding|unused-import|unused-mut-binding|unused-pkg-visibility|unused-region-alloc|unused-suppression|useless-format-string|vacated-projection-abort)(?![A-Za-z0-9_-])"
+          "match": "(?<![A-Za-z0-9_-])(?:ambiguous-unicode-text|ambient-dead-capability|bool-predicate-naming|broken-doc-link|clone-on-copy|collapsible-if|confusable-ident|conversion-prefix-mismatch|deprecated-use|duplicate-doc-entry|exclusive-char-range-pattern|getter-prefix-noise|identical-operands|inlining-budget-exceeded|intra-package-barrel-import|invalid-doc-marker|line-too-long|manual-assign-or-swap|manual-orelse-or-try|missing-suppression-reason|missing-unsafe-doc|multiline-or-pattern-guard|needless-bool-branch|needless-raw-string-hashes|needless-trailing-return|non-canonical-case|non-canonical-doc-order|non-idiomatic-syntax|non-upper-hex-literal|noncanonical-import-locality|nondeterministic-sim-source|partial-doc-params|prefer-expect-over-allow|redundant-attr-some|redundant-bit-field-subwidth|redundant-doc-type|redundant-escape-sequence|redundant-literal-type|redundant-modal-cast|redundant-move-clone|redundant-private-contract|shadowed-binding|simplifiable-match|single-char-ident|single-use-temp|string-concat-in-loop|trivially-copy-pass-by-ref|ungrouped-numeric-literal|unicode-trojan-control|uninterpolated-fmt-braces|unit-expression-body|unknown-doc-error-variant|unknown-doc-param|unreachable-errdefer|unreachable-pattern|unsorted-doc-error-variants|unused-binding|unused-import|unused-mut-binding|unused-pkg-visibility|unused-region-alloc|unused-suppression|useless-format-string|vacated-projection-abort)(?![A-Za-z0-9_-])"
         },
         {
           "name": "support.constant.lint-rule.corex",
@@ -945,8 +1016,9 @@
     "fmt-guarded-strings": {
       "patterns": [
         {
+          "comment": "Multiline hash-guarded interpolated string f#\"<newline> … \"#",
           "name": "string.interpolated.corex",
-          "begin": "\\b(f)(#{8}#++)(\")(?=$)",
+          "begin": "\\b(f)(#++)(\")(?=$)",
           "beginCaptures": {
             "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
@@ -963,302 +1035,15 @@
           ]
         },
         {
+          "comment": "Single-line hash-guarded interpolated string f#\"…\"#",
           "name": "string.interpolated.corex",
-          "begin": "\\b(f)(#{8}#++)(\")",
+          "begin": "\\b(f)(#++)(\")",
           "beginCaptures": {
             "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
             "2": { "name": "punctuation.definition.string.begin.corex" },
             "3": { "name": "punctuation.definition.string.begin.corex" }
           },
           "end": "(\")(\\2)|(?=$)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(########)(\")(?=$)",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(########)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(########)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(########)|(?=$)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(#######)(\")(?=$)",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(#######)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(#######)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(#######)|(?=$)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(######)(\")(?=$)",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(######)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(######)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(######)|(?=$)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(#####)(\")(?=$)",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(#####)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(#####)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(#####)|(?=$)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(####)(\")(?=$)",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(####)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(####)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(####)|(?=$)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(###)(\")(?=$)",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(###)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(###)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(###)|(?=$)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(##)(\")(?=$)",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(##)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(##)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(##)|(?=$)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(#)(\")(?=$)",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(#)",
-          "endCaptures": {
-            "1": { "name": "punctuation.definition.string.end.corex" },
-            "2": { "name": "punctuation.definition.string.end.corex" }
-          },
-          "patterns": [
-            { "include": "#fmt-string-escapes" },
-            { "include": "#string-interpolation" }
-          ]
-        },
-        {
-          "name": "string.interpolated.corex",
-          "begin": "\\b(f)(#)(\")",
-          "beginCaptures": {
-            "1": { "name": "storage.type.string.corex constant.character.escape.prefix.corex" },
-            "2": { "name": "punctuation.definition.string.begin.corex" },
-            "3": { "name": "punctuation.definition.string.begin.corex" }
-          },
-          "end": "(\")(#)|(?=$)",
           "endCaptures": {
             "1": { "name": "punctuation.definition.string.end.corex" },
             "2": { "name": "punctuation.definition.string.end.corex" }
@@ -1400,7 +1185,7 @@
           "match": "\\bmod\\b"
         },
         {
-          "comment": "DR-30 dual-axis use import: use cx/fs as fs.{BufReader as Reader, File};",
+          "comment": "DR-33 dual-axis use import: use cx/fs & .{BufReader as Reader, File};",
           "name": "meta.use.corex",
           "begin": "\\b(use)\\b",
           "beginCaptures": {
@@ -1430,8 +1215,20 @@
               "match": "\\.\\*|\\{[ \\t]*\\*[ \\t]*\\}|\\*"
             },
             {
-              "name": "punctuation.separator.path.relative.corex",
+              "comment": "Retired DR-30 as <ident>. dual-binding import syntax (DR-33 E0253)",
+              "match": "\\b(as)[ \\t]+([a-z_][a-z0-9_]*)(?=\\.(?:\\{|[A-Za-z_*]))",
+              "captures": {
+                "1": { "name": "invalid.illegal.retired-as-dot-import.corex" },
+                "2": { "name": "invalid.illegal.retired-as-dot-import.corex" }
+              }
+            },
+            {
+              "name": "punctuation.accessor.relative.import.corex",
               "match": "\\.\\./|\\./"
+            },
+            {
+              "name": "punctuation.separator.conjunction.import.corex",
+              "match": "&"
             },
             {
               "name": "punctuation.separator.path.module.corex",
@@ -1813,8 +1610,6 @@
         "0": { "name": "punctuation.section.parens.end.corex" }
       },
       "patterns": [
-        { "include": "#comments" },
-        { "include": "#attributes" },
         {
           "comment": "Default value expression inside parameter list",
           "begin": "=(?!=|>)",
@@ -2259,7 +2054,6 @@
     },
     "operators": {
       "patterns": [
-        { "include": "#operators-modal-cast" },
         {
           "comment": "C variadic parameter ellipsis ...",
           "name": "keyword.operator.variadic.corex",

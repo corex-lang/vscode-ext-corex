@@ -65,6 +65,7 @@ import {
   setWorkspaceConfig,
   setWorkspaceFolders,
   setWorkspaceTrusted,
+  SnippetString,
   Uri,
 } from './__mocks__/vscode';
 import type {
@@ -74,11 +75,14 @@ import type {
   MockDiagnostic,
   MockDisposable,
   MockHover,
+  MockLocation,
   MockMarkdownString,
   MockRange,
+  MockSignatureHelp,
   MockTextDocument,
   MockTextEdit,
   MockUri,
+  MockWorkspaceEdit,
 } from './__mocks__/vscode';
 
 // ---------------------------------------- TYPES ----------------------------------------
@@ -158,7 +162,27 @@ interface SemanticTokensProviderHandle {
   readonly provideDocumentSemanticTokens: (
     document: MockTextDocument,
     token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
-  ) => Promise<{ readonly data: Uint32Array } | null>;
+  ) => Promise<{ readonly data: Uint32Array; readonly resultId?: string } | null>;
+  /** Queries incremental semantic token delta edits for `document` from `previousResultId`. */
+  readonly provideDocumentSemanticTokensEdits?: (
+    document: MockTextDocument,
+    previousResultId: string,
+    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+  ) => Promise<
+    | { readonly data: Uint32Array; readonly resultId?: string }
+    | { readonly edits: readonly unknown[]; readonly resultId?: string }
+    | null
+  >;
+}
+
+/** Structural shape of a registered `SignatureHelpProvider` in `vscode` mock. */
+interface SignatureHelpProviderHandle {
+  /** Queries call-site signature and active-parameter help at `position`. */
+  readonly provideSignatureHelp: (
+    document: MockTextDocument,
+    position: { readonly character: number; readonly line: number },
+    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+  ) => Promise<MockSignatureHelp | null>;
 }
 
 /** Structural shape of a registered `RenameProvider` in `vscode` mock. */
@@ -168,7 +192,28 @@ interface RenameProviderHandle {
     document: MockTextDocument,
     position: { readonly character: number; readonly line: number },
     token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
-  ) => Promise<{ readonly placeholder: string; readonly range: unknown } | undefined>;
+  ) => Promise<{ readonly placeholder: string; readonly range: MockRange } | undefined>;
+  /** Computes atomic workspace rename edits replacing target symbol with `newName`. */
+  readonly provideRenameEdits: (
+    document: MockTextDocument,
+    position: { readonly character: number; readonly line: number },
+    newName: string,
+    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+  ) => Promise<MockWorkspaceEdit | null>;
+}
+
+/** Absolute decoded LSP 3.17 semantic token entry unpacked from 5-int delta triples. */
+interface DecodedSemanticToken {
+  /** Token length in UTF-16 code units. */
+  readonly length: number;
+  /** Zero-based line index. */
+  readonly line: number;
+  /** Bitmask over `SEMANTIC_TOKEN_MODIFIERS`. */
+  readonly modifiers: number;
+  /** Zero-based UTF-16 starting column on `line`. */
+  readonly startChar: number;
+  /** Zero-based index into `SEMANTIC_TOKEN_TYPES`. */
+  readonly tokenType: number;
 }
 
 /** Recorded JSON-RPC trace event captured via `onTrace`. */
@@ -521,6 +566,579 @@ function findSubstringRange(sourceText: string, needle: string): MockRange {
     }
   }
   throw new Error(`Missing substring ${JSON.stringify(needle)} in fixture.`);
+}
+
+/**
+ * Unpacks a 5-integer-per-token delta-encoded LSP `SemanticTokens.data` buffer into absolute coordinates.
+ *
+ * @param rawData   Flat `[deltaLine, deltaStart, length, tokenType, modifiers, …]` buffer.
+ */
+function decodeSemanticTokens(rawData: ArrayLike<number>): DecodedSemanticToken[] {
+  const decoded: DecodedSemanticToken[] = [];
+  let curLine = 0;
+  let curChar = 0;
+  for (let i = 0; i + 4 < rawData.length; i += 5) {
+    const deltaLine = rawData[i] ?? 0;
+    const deltaStart = rawData[i + 1] ?? 0;
+    if (deltaLine > 0) {
+      curLine += deltaLine;
+      curChar = deltaStart;
+    } else {
+      curChar += deltaStart;
+    }
+    decoded.push({
+      length: rawData[i + 2] ?? 0,
+      line: curLine,
+      modifiers: rawData[i + 4] ?? 0,
+      startChar: curChar,
+      tokenType: rawData[i + 3] ?? 0,
+    });
+  }
+  return decoded;
+}
+
+/**
+ * Tests whether `modifiers` has bit `bitIndex` (`0..30`) set without bitwise operators.
+ *
+ * @param modifiers   Encoded semantic token modifier bitmask.
+ * @param bitIndex    Zero-based modifier bit index (`8 = documentation`, `10 = mutable`).
+ */
+function hasSemanticModifierBit(modifiers: number, bitIndex: number): boolean {
+  return Math.floor(modifiers / 2 ** bitIndex) % 2 === 1;
+}
+
+/**
+ * Finds the decoded semantic token spanning `lexeme` on the first line matching `anchor`.
+ *
+ * @param tokens          Decoded semantic token list.
+ * @param sourceText      Full document text.
+ * @param anchor          Line substring identifying the target line.
+ * @param lexeme          Exact token substring on that line.
+ * @param expectedType    Optional `SEMANTIC_TOKEN_TYPES` index filter.
+ */
+function findDecodedSemanticToken(
+  tokens: readonly DecodedSemanticToken[],
+  sourceText: string,
+  anchor: string,
+  lexeme: string,
+  expectedType?: number
+): DecodedSemanticToken | undefined {
+  const lines = sourceText.split(/\r?\n/);
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    const lineText = lines[lineIdx] ?? '';
+    if (lineText.includes(anchor)) {
+      const anchorPos = lineText.indexOf(anchor);
+      const fromAnchor = lineText.indexOf(lexeme, anchorPos);
+      const startChar = fromAnchor === -1 ? lineText.indexOf(lexeme) : fromAnchor;
+      if (startChar !== -1) {
+        const match = tokens.find(
+          (tok) =>
+            tok.line === lineIdx &&
+            tok.startChar === startChar &&
+            tok.length === lexeme.length &&
+            (expectedType === undefined || tok.tokenType === expectedType)
+        );
+        if (match !== undefined) {
+          return match;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reads active mock diagnostics published for `mainDoc`.
+ */
+function readMainMockDiagnostics(mainDoc: MockTextDocument): readonly MockDiagnostic[] {
+  const [firstCollection] = getMockState().collections;
+  return firstCollection?.get(mainDoc.uri) ?? [];
+}
+
+/**
+ * Verifies `ADR-27D` structured `/|` hover sections, clickable links, `SW-004` `<sub>` footer, and `.named_arg` `signatureHelp`.
+ */
+async function assertPhase114cStructuredHoverAndSigHelp(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  hoverProvider: HoverProviderHandle,
+  sigHelpProvider: SignatureHelpProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const parseRecordPos = findAnchoredPosition(
+    mainSource,
+    'pub unsafe fn parse_record',
+    'parse_record'
+  );
+  const parseHover = await hoverProvider.provideHover(mainDoc, parseRecordPos, token);
+  const parseHoverMd = (parseHover?.contents as MockMarkdownString | undefined)?.value || '';
+  expect(parseHoverMd).toContain('fn parse_record[T: Copy, const ALIGN: usize](');
+  expect(parseHoverMd).toContain('[`fs_sim.FsError.Overflow`](file:///');
+
+  const secOrder = [
+    '**Type Parameters**',
+    '**Parameters**',
+    '**Returns**',
+    '**Errors**',
+    '**None**',
+    '**Safety**',
+    '\n<sub><span style="color:var(--vscode-list-deemphasizedForeground);">',
+  ];
+  let prevIdx = -1;
+  for (const secHeading of secOrder) {
+    const nextIdx = parseHoverMd.indexOf(secHeading);
+    expect(nextIdx, `Missing section ${secHeading} in hover:\n${parseHoverMd}`).toBeGreaterThan(
+      prevIdx
+    );
+    prevIdx = nextIdx;
+  }
+
+  const expectedBullets = [
+    '- `T` – Target decoded element type.',
+    '- `ALIGN` – Guaranteed pointer alignment in bytes.',
+    '- `input_buf` – Raw input slice without leading whitespace.',
+    '- `mut_out` – Destination slot updated in place.',
+    '- `radix_base` – Positional numeric base in `2..=36`.',
+    '- Decoded element when a record header is present.',
+    '`EmptyInput`](file:///',
+    '`Io.PermissionDenied`](file:///',
+    '`Overflow`](file:///',
+    '- Header marker indicated an absent record.',
+    '- Caller must uphold `ALIGN`-byte alignment invariants.',
+    '**stack:**',
+  ];
+  for (const bullet of expectedBullets) {
+    expect(parseHoverMd).toContain(bullet);
+  }
+
+  const namedArgCallPos = findAnchoredPosition(mainSource, 'radix_base: 16_u32', 'radix_base');
+  const namedArgHover = await hoverProvider.provideHover(mainDoc, namedArgCallPos, token);
+  expect((namedArgHover?.contents as MockMarkdownString | undefined)?.value || '').toContain(
+    'Positional numeric base in `2..=36`.'
+  );
+  const sigHelp = await sigHelpProvider.provideSignatureHelp(mainDoc, namedArgCallPos, token);
+  const firstSigParams = sigHelp?.signatures[0]?.parameters;
+  const hasRadixDoc = (firstSigParams || []).some((param) => {
+    const docText =
+      typeof param.documentation === 'string'
+        ? param.documentation
+        : param.documentation?.value || '';
+    return docText.includes('Positional numeric base in `2..=36`.');
+  });
+  expect(hasRadixDoc).toBe(true);
+}
+
+/**
+ * Verifies quiet `DR-33` `use` semantic tokens, bit-8 `documentation` overlays, and `[SymbolPath]` go-to-definition.
+ */
+async function assertPhase114cSemanticTokensAndNav(
+  mainDoc: MockTextDocument,
+  fsSimDoc: MockTextDocument,
+  mainSource: string,
+  semProvider: SemanticTokensProviderHandle,
+  defProvider: DefinitionProviderHandle,
+  hoverProvider: HoverProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<{ readonly character: number; readonly line: number }> {
+  const semFull = await semProvider.provideDocumentSemanticTokens(mainDoc, token);
+  expect(semFull).not.toBeNull();
+  const decodedTokens = decodeSemanticTokens(semFull ? semFull.data : new Uint32Array());
+  expect(decodedTokens.length).toBeGreaterThan(40);
+
+  for (const tok of decodedTokens) {
+    if (tok.line === 4 || tok.line === 5) {
+      expect(tok.tokenType).not.toBe(18);
+    }
+  }
+  expect(
+    findDecodedSemanticToken(decodedTokens, mainSource, 'use ./codec & .CodecFlag;', 'codec', 0)
+  ).toBeDefined();
+  expect(
+    findDecodedSemanticToken(decodedTokens, mainSource, 'use ./codec & .CodecFlag;', 'CodecFlag', 3)
+  ).toBeDefined();
+
+  const requiredDocOverlays: readonly [string, string, number, boolean][] = [
+    ['/| : T:', 'T', 5, false],
+    ['/| : input_buf:', 'input_buf', 6, false],
+    ['/| : mut_out:', 'mut_out', 6, true],
+    ['/| ! Io.PermissionDenied:', 'PermissionDenied', 9, false],
+    ['[./fs_sim.FsError]', 'FsError', 3, false],
+    ['[`parse_record`]', 'parse_record', 10, false],
+  ];
+  for (const [anchor, lexeme, tokType, expectMut] of requiredDocOverlays) {
+    const found = findDecodedSemanticToken(decodedTokens, mainSource, anchor, lexeme, tokType);
+    expect(found, `Missing doc semantic token for ${lexeme} on ${anchor}`).toBeDefined();
+    expect(hasSemanticModifierBit(found ? found.modifiers : 0, 8)).toBe(true);
+    expect(hasSemanticModifierBit(found ? found.modifiers : 0, 10)).toBe(expectMut);
+  }
+
+  const headerFsErrPos = findAnchoredPosition(mainSource, '[./fs_sim.FsError]', 'FsError');
+  const headerFsErrDef = (await defProvider.provideDefinition(mainDoc, headerFsErrPos, token)) as
+    | readonly MockLocation[]
+    | null;
+  expect(headerFsErrDef?.[0]?.uri.toString()).toBe(fsSimDoc.uri.toString());
+  expect(headerFsErrDef?.[0]?.range.start.line).toBe(15);
+  expect(await hoverProvider.provideHover(mainDoc, headerFsErrPos, token)).not.toBeNull();
+
+  const docPermDeniedPos = findAnchoredPosition(
+    mainSource,
+    '/| ! Io.PermissionDenied:',
+    'PermissionDenied'
+  );
+  const docPermDeniedDef = (await defProvider.provideDefinition(
+    mainDoc,
+    docPermDeniedPos,
+    token
+  )) as readonly MockLocation[] | null;
+  expect(docPermDeniedDef?.[0]?.uri.toString()).toBe(fsSimDoc.uri.toString());
+  expect(docPermDeniedDef?.[0]?.range.start.line).toBe(8);
+
+  return headerFsErrPos;
+}
+
+/**
+ * Verifies bidirectional atomic `F2` `rename` across declarations, `.named_arg` call sites, and `/|` & `/#` docstrings.
+ */
+async function assertPhase114cBidirectionalRename(
+  mainDoc: MockTextDocument,
+  fsSimDoc: MockTextDocument,
+  mainSource: string,
+  renameProvider: RenameProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const docRadixPos = findAnchoredPosition(mainSource, '/| : radix_base:', 'radix_base');
+  const prepRadix = await renameProvider.prepareRename(mainDoc, docRadixPos, token);
+  expect(prepRadix?.placeholder).toBe('radix_base');
+  const radixWsEdit = await renameProvider.provideRenameEdits(
+    mainDoc,
+    docRadixPos,
+    'num_base',
+    token
+  );
+  const radixFileEdits = radixWsEdit ? radixWsEdit.get(mainDoc.uri) : [];
+  expect(radixFileEdits).toHaveLength(5);
+  expect(radixFileEdits.map((ed) => ed.range.start.line)).toEqual([7, 15, 28, 33, 50]);
+  for (const ed of radixFileEdits) {
+    expect(ed.newText).toBe('num_base');
+  }
+
+  const docOverflowLinkPos = findAnchoredPosition(
+    mainSource,
+    '[fs_sim.FsError.Overflow]',
+    'Overflow'
+  );
+  const prepOverflow = await renameProvider.prepareRename(mainDoc, docOverflowLinkPos, token);
+  expect(prepOverflow?.placeholder).toBe('Overflow');
+  const overflowWsEdit = await renameProvider.provideRenameEdits(
+    mainDoc,
+    docOverflowLinkPos,
+    'MagnitudeOverflow',
+    token
+  );
+  const fsSimEdits = overflowWsEdit ? overflowWsEdit.get(fsSimDoc.uri) : [];
+  const mainOverflowEdits = overflowWsEdit ? overflowWsEdit.get(mainDoc.uri) : [];
+  expect(fsSimEdits).toHaveLength(1);
+  expect(fsSimEdits[0]?.range.start.line).toBe(22);
+  expect(mainOverflowEdits.map((ed) => ed.range.start.line)).toEqual([9, 19, 34]);
+}
+
+/**
+ * Verifies 1-keystroke `/|` snippet completions (`SnippetString` + `filterText`) and ` & .FileHandle` auto-import merging.
+ */
+async function assertPhase114cSnippetCompletionsAndAutoImport(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  completionProvider: CompletionProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const completionProbeText = [
+    mainSource,
+    '/| Completes structured contract tags and links.',
+    '/|',
+    '/| :',
+    '/| =',
+    '/| !',
+    '/| ?',
+    '/| u',
+    '/| [',
+    'pub unsafe fn draft_op[U: Copy](left_arg: U, right_arg: u32, /): U?!fs_sim.FsError {',
+    '    _ = right_arg;',
+    '    return .Ok(.Some(left_arg));',
+    '}',
+    '',
+    'pub fn auto_import_probe(): FileHa {',
+    '}',
+    '',
+  ].join('\n');
+  changeMockDocument(mainDoc, completionProbeText);
+
+  const probeLines = completionProbeText.split('\n');
+  const colonLine = probeLines.indexOf('/| :');
+  const [colonComp, retComp, bangComp, optComp, unsafeComp, linkComp] = await Promise.all([
+    completionProvider.provideCompletionItems(mainDoc, new Position(colonLine, 4), token),
+    completionProvider.provideCompletionItems(mainDoc, new Position(colonLine + 1, 4), token),
+    completionProvider.provideCompletionItems(mainDoc, new Position(colonLine + 2, 4), token),
+    completionProvider.provideCompletionItems(mainDoc, new Position(colonLine + 3, 4), token),
+    completionProvider.provideCompletionItems(mainDoc, new Position(colonLine + 4, 4), token),
+    completionProvider.provideCompletionItems(mainDoc, new Position(colonLine + 5, 4), token),
+  ]);
+
+  const colonItems = colonComp ? colonComp.items : [];
+  const docAllParamsItem = colonItems.find((item) => item.label === 'Document all parameters');
+  expect(
+    colonItems.some((item) => item.label === ': U:' && item.insertText instanceof SnippetString)
+  ).toBe(true);
+  expect(
+    colonItems.some(
+      (item) => item.label === ': left_arg:' && item.insertText instanceof SnippetString
+    )
+  ).toBe(true);
+  expect(docAllParamsItem?.insertText instanceof SnippetString).toBe(true);
+  expect(docAllParamsItem?.filterText).toBe(':Document all parameters');
+
+  expect(
+    (retComp ? retComp.items : []).some(
+      (item) =>
+        item.label === '=>' && item.filterText === '=' && item.insertText instanceof SnippetString
+    )
+  ).toBe(true);
+
+  const bangItems = bangComp ? bangComp.items : [];
+  const docAllErrsItem = bangItems.find((item) => item.label === 'Document all error variants');
+  expect(
+    bangItems.some(
+      (item) => item.label === '! Io.PermissionDenied:' && item.insertText instanceof SnippetString
+    )
+  ).toBe(true);
+  expect(docAllErrsItem?.insertText instanceof SnippetString).toBe(true);
+  expect(docAllErrsItem?.filterText).toBe('!Document all error variants');
+
+  expect(
+    (optComp ? optComp.items : []).some(
+      (item) => item.label === '?' && item.insertText instanceof SnippetString
+    )
+  ).toBe(true);
+  expect(
+    (unsafeComp ? unsafeComp.items : []).some(
+      (item) => item.label === 'unsafe:' && item.insertText instanceof SnippetString
+    )
+  ).toBe(true);
+  expect(
+    (linkComp ? linkComp.items : []).some(
+      (item) =>
+        item.label === 'parse_record' &&
+        typeof item.insertText === 'string' &&
+        item.insertText.endsWith(']')
+    )
+  ).toBe(true);
+
+  const autoImportLine = probeLines.findIndex((ln) =>
+    ln.startsWith('pub fn auto_import_probe(): FileHa')
+  );
+  const autoImportComp = await completionProvider.provideCompletionItems(
+    mainDoc,
+    new Position(autoImportLine, 'pub fn auto_import_probe(): FileHa'.length),
+    token
+  );
+  const fileHandleComp = (autoImportComp ? autoImportComp.items : []).find(
+    (item) => item.label === 'FileHandle'
+  );
+  expect(fileHandleComp).toBeDefined();
+  expect(fileHandleComp?.additionalTextEdits?.[0]?.newText).toBe(' & .FileHandle');
+  expect(fileHandleComp?.additionalTextEdits?.[0]?.range.start.line).toBe(5);
+}
+
+/**
+ * Verifies `W0420`/`W0415` omit `DiagnosticTag.Unnecessary` and incremental ranged `didChange` recovers cleanly.
+ */
+async function assertPhase114cDocLintsAndRangedBreakRestore(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  headerFsErrPos: { readonly character: number; readonly line: number },
+  semProvider: SemanticTokensProviderHandle,
+  hoverProvider: HoverProviderHandle,
+  defProvider: DefinitionProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const lintCheckText = [
+    mainSource,
+    '/| Missing safety section and typo param.',
+    '/|',
+    '/| : val_tyop: Typo parameter name.',
+    'pub unsafe fn needs_safety_doc(val_input: u32, /): u32 => val_input;',
+    '',
+  ].join('\n');
+  changeMockDocument(mainDoc, lintCheckText);
+  await waitUntil(() => {
+    const diags = readMainMockDiagnostics(mainDoc);
+    return (
+      findMockDiagByCode(diags, 'W0420/missing-unsafe-doc') !== undefined &&
+      findMockDiagByCode(diags, 'W0415/unknown-doc-param') !== undefined
+    );
+  }, 'W0420 and W0415 docstring warnings without Unnecessary dimming tag');
+  const docLintDiags = readMainMockDiagnostics(mainDoc);
+  expect(findMockDiagByCode(docLintDiags, 'W0420/missing-unsafe-doc')?.tags).toBeUndefined();
+  expect(findMockDiagByCode(docLintDiags, 'W0415/unknown-doc-param')?.tags).toBeUndefined();
+
+  changeMockDocument(mainDoc, mainSource);
+  await waitUntil(
+    () => readMainMockDiagnostics(mainDoc).length === 0,
+    'clean diagnostics before ranged Phase 11.4c break/restore'
+  );
+  const baselineSem = await semProvider.provideDocumentSemanticTokens(mainDoc, token);
+  expect(baselineSem?.resultId).toBeTypeOf('string');
+
+  const sigBreakRange = findSubstringRange(mainSource, '): T?!fs_sim.FsError {');
+  changeMockDocument(
+    mainDoc,
+    '): {',
+    new Range(
+      sigBreakRange.start.line,
+      sigBreakRange.start.character,
+      sigBreakRange.end.line,
+      sigBreakRange.end.character
+    )
+  );
+  await waitUntil(
+    () =>
+      readMainMockDiagnostics(mainDoc).some((diag) => diag.severity === DiagnosticSeverity.Error),
+    'error diagnostics after ranged mid-signature break'
+  );
+
+  const [deltaDuringBreak, hoverDuringBreak, defDuringBreak] = await Promise.all([
+    semProvider.provideDocumentSemanticTokensEdits?.(
+      mainDoc,
+      baselineSem ? baselineSem.resultId || '' : '',
+      token
+    ),
+    hoverProvider.provideHover(mainDoc, headerFsErrPos, token),
+    defProvider.provideDefinition(mainDoc, headerFsErrPos, token),
+  ]);
+  expect(deltaDuringBreak).not.toBeNull();
+  expect(hoverDuringBreak).not.toBeNull();
+  expect(defDuringBreak).not.toBeNull();
+
+  changeMockDocument(
+    mainDoc,
+    '): T?!fs_sim.FsError {',
+    new Range(
+      sigBreakRange.start.line,
+      sigBreakRange.start.character,
+      sigBreakRange.start.line,
+      sigBreakRange.start.character + '): {'.length
+    )
+  );
+  expect(mainDoc.getText()).toBe(mainSource);
+  await waitUntil(
+    () => readMainMockDiagnostics(mainDoc).length === 0,
+    '0 diagnostics after ranged mid-signature restore'
+  );
+}
+
+/**
+ * Asserts zero `operator` (`18`) semantic tokens appear on any line in `targetLines`.
+ */
+function assertNoOperatorSemanticTokensOnLines(
+  decoded: readonly DecodedSemanticToken[],
+  targetLines: readonly number[]
+): void {
+  for (const tok of decoded) {
+    if (targetLines.includes(tok.line)) {
+      expect(tok.tokenType).not.toBe(18);
+    }
+  }
+}
+
+/**
+ * Requests hover Markdown at `anchor` / `lexeme` from a raw `LspClientSession`.
+ */
+async function fetchCorpusHoverMarkdown(
+  session: LspClientSession,
+  uri: string,
+  text: string,
+  anchor: string,
+  lexeme: string
+): Promise<string> {
+  const pos = findAnchoredPosition(text, anchor, lexeme);
+  const hover = await requestTextDocument(session, 'hover', uri, { position: pos }, isHoverPayload);
+  if (!hover) {
+    return '';
+  }
+  return isStr(hover.contents) ? hover.contents : hover.contents.value;
+}
+
+/**
+ * Verifies Phase 11.4c diagnostics, quiet `DR-33` `use` tokens, and `**Safety**` hover for one real corpus `.cx` module.
+ */
+async function assertCorpusEntryPhase114c(
+  session: LspClientSession,
+  entry: { readonly relLabel: string; readonly text: string; readonly uri: string }
+): Promise<void> {
+  const diagReport = await requestTextDocument(
+    session,
+    'diagnostic',
+    entry.uri,
+    {},
+    isDiagnosticReport
+  );
+  expect(diagReport?.kind, `${entry.relLabel} diagnostic kind`).toBe('full');
+  if (diagReport?.kind === 'full') {
+    expect(diagReport.items, `${entry.relLabel} expected 0 diagnostics`).toEqual([]);
+  }
+
+  const semTokens = await requestTextDocument(
+    session,
+    'semanticTokens/full',
+    entry.uri,
+    {},
+    isSemanticTokensPayload
+  );
+  const rawData = semTokens ? semTokens.data : [];
+  expect(
+    rawData.length > 100 && rawData.length % 5 === 0,
+    `${entry.relLabel} expected non-empty 5-tuple semantic tokens`
+  ).toBe(true);
+
+  const decoded = decodeSemanticTokens(rawData);
+  if (entry.relLabel === 'stdlib/cx/lib.cx') {
+    const colLine = findSubstringRange(entry.text, 'pub use ./col & .{Map, Set, Vec};').start.line;
+    const strLine = findSubstringRange(entry.text, 'pub use ./str & .String;').start.line;
+    assertNoOperatorSemanticTokensOnLines(decoded, [colLine, strLine]);
+    expect(
+      findDecodedSemanticToken(decoded, entry.text, 'pub use ./col & .{Map, Set, Vec};', 'col', 0)
+    ).toBeDefined();
+    expect(
+      findDecodedSemanticToken(decoded, entry.text, 'pub use ./str & .String;', 'String', 2)
+    ).toBeDefined();
+  } else if (entry.relLabel === 'stdlib/cx/cli.cx') {
+    const fsLine = findSubstringRange(entry.text, 'use ./fs & .FsError;').start.line;
+    assertNoOperatorSemanticTokensOnLines(decoded, [fsLine]);
+    expect(
+      findDecodedSemanticToken(decoded, entry.text, 'use ./fs & .FsError;', 'FsError', 2)
+    ).toBeDefined();
+  } else if (entry.relLabel === 'stdlib/cx/serde.cx') {
+    const serdeHoverMd = await fetchCorpusHoverMarkdown(
+      session,
+      entry.uri,
+      entry.text,
+      'pub unsafe fn from_raw(ctx: *mut opaque, vtable: *SerializerVTable',
+      'from_raw'
+    );
+    expect(serdeHoverMd).toContain('**Safety**');
+    expect(serdeHoverMd).toContain('`vtable` must be non-null');
+  } else if (entry.relLabel === 'core/mem.cx') {
+    const memHoverMd = await fetchCorpusHoverMarkdown(
+      session,
+      entry.uri,
+      entry.text,
+      'pub unsafe fn write_volatile_u64(',
+      'write_volatile_u64'
+    );
+    expect(memHoverMd).toContain('**Safety**');
+    expect(memHoverMd).toContain('`reg_ptr` must be 8-byte aligned');
+    expect(memHoverMd).toContain('**caps:** `[unsafe_op]`');
+    expect(memHoverMd).toContain('**stack:**');
+  }
 }
 
 /**
@@ -2686,7 +3304,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     expect(cmdTerm?.isDisposed).toBe(true);
   });
 
-  it('registers [".", "@", ":", "/", "^"] completion triggers, maps additionalTextEdits auto-imports, and applies workspace/willRenameFiles edits', async () => {
+  it('registers [".", "@", ":", "/", "^", "=", "!", "?", "["] completion triggers, wraps insertTextFormat=2 SnippetString, maps additionalTextEdits, and applies workspace/willRenameFiles edits', async () => {
     const mockDir = await mkdtemp(path.join(tmpdir(), 'corex-phase114a-mock-'));
     createdTempDirs.push(mockDir);
     await mkdir(path.join(mockDir, 'src'), { recursive: true });
@@ -2726,7 +3344,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '        id: msg.id,',
       '        result: {',
       '          capabilities: {',
-      '            completionProvider: { triggerCharacters: [".", "@", ":", "/", "^"] },',
+      '            completionProvider: { triggerCharacters: [".", "@", ":", "/", "^", "=", "!", "?", "["] },',
       '          },',
       '          serverInfo: { name: "corex-lsp-mock", version: "0.1.0" },',
       '        },',
@@ -2741,6 +3359,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '            {',
       '              label: "File",',
       '              kind: 22,',
+      '              insertTextFormat: 1,',
       '              detail: "pub struct File (auto-import cx/fs)",',
       '              textEdit: {',
       '                newText: "File",',
@@ -2757,6 +3376,24 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '              label: "Helper",',
       '              kind: 22,',
       '              detail: "pub struct Helper",',
+      '            },',
+      '            {',
+      '              label: ": input:",',
+      '              kind: 15,',
+      '              filterText: ":input",',
+      '              insertTextFormat: 2,',
+      '              detail: "Document parameter `input`",',
+      '              textEdit: {',
+      String.raw`                newText: ": input: \${1:description}\$0",`,
+      '                range: { start: { line: 1, character: 3 }, end: { line: 1, character: 4 } },',
+      '              },',
+      '            },',
+      '            {',
+      '              label: "=> return",',
+      '              kind: 15,',
+      '              insertTextFormat: 2,',
+      String.raw`              insertText: "=> \$0",`,
+      '              detail: "Return value semantics",',
       '            },',
       '          ],',
       '        },',
@@ -2804,30 +3441,63 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     activate(createMockExtensionContext());
     await waitUntil(
       () => getMockState().statusBarItems[0]?.text === '$(check-all) CoreX',
-      'Phase 11.4a mock LSP server ready'
+      'Phase 11.4c mock LSP server ready'
     );
 
-    // [1] Registered completion trigger characters include `/` (`use` paths) and `^` (`^label` targets):
-    expect(getMockState().providers.completionTriggerCharacters).toEqual(['.', '@', ':', '/', '^']);
+    // [1] Registered completion trigger characters include `/`, `^`, and DR-27 docstring `=`, `!`, `?`, `[`:
+    expect(getMockState().providers.completionTriggerCharacters).toEqual([
+      '.',
+      '@',
+      ':',
+      '/',
+      '^',
+      '=',
+      '!',
+      '?',
+      '[',
+    ]);
 
-    // [2] `provideCompletionItems` forwards `additionalTextEdits` for auto-import candidates:
+    // [2] `provideCompletionItems` forwards `additionalTextEdits` and wraps `insertTextFormat === 2` in `SnippetString`:
     const [completionProvider] = getMockState().providers
       .completion as readonly CompletionProviderHandle[];
-    expect(completionProvider).toBeDefined();
-    const completionList = await completionProvider?.provideCompletionItems(
+    if (completionProvider === undefined) {
+      throw new Error('Expected registered CompletionItemProvider.');
+    }
+    const completionList = await completionProvider.provideCompletionItems(
       mainDoc,
       new Position(2, 23),
       createMockCancelToken().token
     );
-    expect(completionList?.isIncomplete).toBe(false);
-    expect(completionList?.items).toHaveLength(2);
-    expect(completionList?.items[0]?.label).toBe('File');
-    expect(completionList?.items[0]?.insertText).toBe('File');
-    expect(completionList?.items[0]?.additionalTextEdits).toEqual([
-      { newText: 'use cx/fs.File;\n', range: new Range(0, 0, 0, 0) },
-    ]);
-    expect(completionList?.items[1]?.label).toBe('Helper');
-    expect(completionList?.items[1]?.additionalTextEdits).toBeUndefined();
+    if (completionList === null) {
+      throw new Error('Expected non-null CompletionList.');
+    }
+    expect(completionList.isIncomplete).toBe(false);
+    expect(completionList.items).toHaveLength(4);
+    const [fileItem, helperItem, paramSnippetItem, retSnippetItem] = completionList.items;
+    expect(fileItem).toMatchObject({
+      additionalTextEdits: [{ newText: 'use cx/fs.File;\n', range: new Range(0, 0, 0, 0) }],
+      insertText: 'File',
+      label: 'File',
+      range: new Range(2, 21, 2, 23),
+    });
+    expect(helperItem).toMatchObject({
+      additionalTextEdits: undefined,
+      insertText: undefined,
+      label: 'Helper',
+    });
+    expect(paramSnippetItem?.insertText instanceof SnippetString).toBe(true);
+    expect(paramSnippetItem).toMatchObject({
+      filterText: ':input',
+      insertText: { value: [': input: $', '{1:description}$0'].join('') },
+      label: ': input:',
+      range: new Range(1, 3, 1, 4),
+    });
+    expect(retSnippetItem?.insertText instanceof SnippetString).toBe(true);
+    expect(retSnippetItem).toMatchObject({
+      insertText: { value: '=> $0' },
+      label: '=> return',
+      range: undefined,
+    });
 
     // [3] `workspace.onWillRenameFiles` filters non-`file:` URIs and applies cross-file `use` edits:
     const appliedEdits = await fireWillRenameFiles([
@@ -3037,13 +3707,9 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     });
     spawnedClients.push(session);
 
-    expect(session.initializeResult.capabilities.completionProvider?.triggerCharacters).toEqual([
-      '.',
-      '@',
-      ':',
-      '/',
-      '^',
-    ]);
+    expect(session.initializeResult.capabilities.completionProvider?.triggerCharacters).toEqual(
+      expect.arrayContaining(['.', '@', ':', '/', '^'])
+    );
 
     notifyTextDocument(session, 'didOpen', geomUri, {
       languageId: 'corex',
@@ -3238,4 +3904,247 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     });
     expect(JSON.stringify(restoredDiag)).toContain('"items":[]');
   }, 30_000);
+
+  it('verifies live Stage-0 Phase 11.4c ADR-27D structured hover, bit-8 documentation semantic tokens, snippet completions, [SymbolPath] nav, bidirectional F2 rename, & . auto-import merge, and ranged didChange', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const fsSimPath = path.join(workspaceDir, 'src', 'fs_sim.cx');
+    const codecPath = path.join(workspaceDir, 'src', 'codec.cx');
+    const mainPath = path.join(workspaceDir, 'src', 'main.cx');
+
+    const fsSimSource = [
+      '/# Filesystem Error and Handle Fixture',
+      '/#',
+      '/# Links [FsError] and [FileHandle] for Phase 11.4c live LSP verification.',
+      '',
+      '/| Leaf stream failure classification.',
+      '@derive(Copy, Equatable, Debug)',
+      'pub enum IoLeafError {',
+      '    /| Caller lacked read access to stream.',
+      '    PermissionDenied,',
+      '    /| Stream closed before end of frame.',
+      '    UnexpectedEof,',
+      '}',
+      '',
+      '/| Composite filesystem failure wrapping [IoLeafError].',
+      '@derive(Copy, Equatable, Debug, From)',
+      'pub enum FsError {',
+      '    /| Input buffer had zero bytes.',
+      '    EmptyInput,',
+      '    /| Wrapped leaf stream failure.',
+      '    @from',
+      '    Io(IoLeafError),',
+      '    /| Decoded magnitude exceeded target bounds.',
+      '    Overflow,',
+      '}',
+      '',
+      '/| Open file descriptor handle exported for auto-import merge checks.',
+      '@derive(Copy, Equatable, Debug)',
+      'pub struct FileHandle {',
+      '    /| Underlying OS descriptor number.',
+      '    pub raw_fd: i32,',
+      '}',
+      '',
+    ].join('\n');
+
+    const codecSource = [
+      '/# Auxiliary Codec Module for DR-33 Dual Import Checks',
+      '',
+      '/| Framing flag exported alongside `codec` module namespace.',
+      '@derive(Copy, Equatable, Debug)',
+      'pub enum CodecFlag {',
+      '    /| Strict canonical framing mode.',
+      '    Strict,',
+      '    /| Relaxed streaming mode.',
+      '    Lenient,',
+      '}',
+      '',
+      '/| Returns `1` when `flag` is `.Strict`.',
+      '@no_alloc @no_panic',
+      'pub fn flag_weight(flag: CodecFlag, /): u32 =>',
+      '    match flag {',
+      '        .Strict => 1_u32,',
+      '        .Lenient => 0_u32,',
+      '    };',
+      '',
+    ].join('\n');
+
+    const mainSource = [
+      '/# Phase 11.4c Structured Docstring and Dual-Import Probe',
+      '/#',
+      '/# Links [./fs_sim.FsError] and [`parse_record`] across module headers.',
+      '',
+      'use ./codec & .CodecFlag;',
+      'use ./fs_sim;',
+      '',
+      '/| Decodes a base-`radix_base` record into `mut_out`, or `.None` when empty.',
+      '/|',
+      '/| Rejects out-of-range digits with [fs_sim.FsError.Overflow].',
+      '/|',
+      '/| : T: Target decoded element type.',
+      '/| : ALIGN: Guaranteed pointer alignment in bytes.',
+      '/| : input_buf: Raw input slice without leading whitespace.',
+      '/| : mut_out: Destination slot updated in place.',
+      '/| : radix_base: Positional numeric base in `2..=36`.',
+      '/| => Decoded element when a record header is present.',
+      '/| ! EmptyInput: `input_buf` had zero length.',
+      '/| ! Io.PermissionDenied: Underlying stream lacked read access.',
+      '/| ! Overflow: Magnitude exceeded target bounds.',
+      '/| ? Header marker indicated an absent record.',
+      '/| unsafe: Caller must uphold `ALIGN`-byte alignment invariants.',
+      '@no_alloc @no_panic',
+      'pub unsafe fn parse_record[T: Copy, const ALIGN: usize](',
+      '    input_buf: &[u8],',
+      '    mut_out: &mut T,',
+      '    /,',
+      '    *,',
+      '    radix_base: u32 = 10_u32,',
+      '): T?!fs_sim.FsError {',
+      '    if input_buf.is_empty() {',
+      '        return .Err(.EmptyInput);',
+      '    }',
+      '    if radix_base > 36_u32 {',
+      '        return .Err(.Overflow);',
+      '    }',
+      '    if input_buf.get_copy(0_usize) == .Some(0_u8) {',
+      '        return .Ok(.None);',
+      '    }',
+      '    let copied_val: T = mut_out.*;',
+      '    mut_out.* = copied_val;',
+      '    return .Ok(.Some(copied_val));',
+      '}',
+      '',
+      '/| Invokes [`parse_record`] with explicit `.named_arg` syntax and `codec` dual import.',
+      '@no_alloc @no_panic',
+      'pub fn invoke_parser(buf: &[u8], slot: &mut u32, /): u32?!fs_sim.FsError {',
+      '    let bonus: u32 = codec.flag_weight(CodecFlag.Strict);',
+      '    slot.* +%= bonus;',
+      '    return unsafe {',
+      '        parse_record[u32, 4_usize](buf, slot, radix_base: 16_u32)',
+      '    };',
+      '}',
+      '',
+    ].join('\n');
+
+    await Promise.all([
+      writeFile(fsSimPath, fsSimSource, 'utf8'),
+      writeFile(codecPath, codecSource, 'utf8'),
+      writeFile(mainPath, mainSource, 'utf8'),
+    ]);
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([workspaceDir]);
+    setWorkspaceConfig({
+      executablePath: getLiveBinaryPath(),
+      'lsp.enable': true,
+      'trace.server': 'verbose',
+    });
+    setActiveColorThemeKind(2);
+
+    const fsSimDoc = openMockDocument({ fsPath: fsSimPath, text: fsSimSource });
+    const codecDoc = openMockDocument({ fsPath: codecPath, text: codecSource });
+    const mainDoc = openMockDocument({ fsPath: mainPath, text: mainSource });
+
+    activate(createMockExtensionContext());
+    await waitUntil(() => {
+      const state = getMockState();
+      const [coll] = state.collections;
+      return (
+        state.statusBarItems[0]?.text === '$(check-all) CoreX' &&
+        coll?.get(mainDoc.uri)?.length === 0 &&
+        coll?.get(fsSimDoc.uri)?.length === 0 &&
+        coll?.get(codecDoc.uri)?.length === 0
+      );
+    }, 'live Phase 11.4c workspace ready with 0 diagnostics');
+
+    const mockState = getMockState();
+    const { token } = createMockCancelToken();
+    const hoverProvider = mockState.providers.hover[0] as HoverProviderHandle;
+    const defProvider = mockState.providers.definition[0] as DefinitionProviderHandle;
+    const semProvider = mockState.providers
+      .documentSemanticTokens[0] as SemanticTokensProviderHandle;
+    const completionProvider = mockState.providers.completion[0] as CompletionProviderHandle;
+    const sigHelpProvider = mockState.providers.signatureHelp[0] as SignatureHelpProviderHandle;
+    const renameProvider = mockState.providers.rename[0] as RenameProviderHandle;
+
+    await assertPhase114cStructuredHoverAndSigHelp(
+      mainDoc,
+      mainSource,
+      hoverProvider,
+      sigHelpProvider,
+      token
+    );
+    const headerFsErrPos = await assertPhase114cSemanticTokensAndNav(
+      mainDoc,
+      fsSimDoc,
+      mainSource,
+      semProvider,
+      defProvider,
+      hoverProvider,
+      token
+    );
+    await assertPhase114cBidirectionalRename(mainDoc, fsSimDoc, mainSource, renameProvider, token);
+    await assertPhase114cSnippetCompletionsAndAutoImport(
+      mainDoc,
+      mainSource,
+      completionProvider,
+      token
+    );
+    await assertPhase114cDocLintsAndRangedBreakRestore(
+      mainDoc,
+      mainSource,
+      headerFsErrPos,
+      semProvider,
+      hoverProvider,
+      defProvider,
+      token
+    );
+
+    const traceLog = (mockState.outputChannels[0]?.lines ?? []).join('\n');
+    expect(traceLog).not.toContain('-32603');
+    expect(traceLog).not.toContain('internal compiler error');
+  }, 45_000);
+
+  it('verifies live Stage-0 Phase 11.4c zero diagnostics, quiet DR-33 use semantic tokens, and Safety hover on real stdlib/cx/{lib,cli,serde}.cx and core/mem.cx', async () => {
+    const corpusRelPaths = [
+      ['stdlib', 'cx', 'lib.cx'],
+      ['stdlib', 'cx', 'cli.cx'],
+      ['stdlib', 'cx', 'serde.cx'],
+      ['core', 'mem.cx'],
+    ] as const;
+
+    const corpusFiles = await Promise.all(
+      corpusRelPaths.map(async (segments) => {
+        const filePath = path.resolve(COREX_ROOT, ...segments);
+        const text = await readFile(filePath, 'utf8');
+        return { filePath, relLabel: segments.join('/'), text, uri: Uri.file(filePath).toString() };
+      })
+    );
+
+    const protocolErrors: string[] = [];
+    const session = await startLspClient({
+      binaryPath: getLiveBinaryPath(),
+      cwd: COREX_ROOT,
+      isInternalCore: true,
+      onProtocolError: (summary) => {
+        protocolErrors.push(summary);
+      },
+      workspaceFolders: [{ name: 'corex', uri: Uri.file(COREX_ROOT).toString() }],
+    });
+    spawnedClients.push(session);
+
+    for (const entry of corpusFiles) {
+      notifyTextDocument(session, 'didOpen', entry.uri, {
+        languageId: 'corex',
+        text: entry.text,
+        version: 1,
+      });
+    }
+
+    for (const entry of corpusFiles) {
+      await assertCorpusEntryPhase114c(session, entry);
+    }
+
+    expect(protocolErrors).toEqual([]);
+    await stopLspClient(session);
+  }, 60_000);
 });

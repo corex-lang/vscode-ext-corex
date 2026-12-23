@@ -216,6 +216,12 @@ export interface MockSymbolInformation {
   tags?: number[];
 }
 
+/** Snippet insertion wrapper matching `vscode.SnippetString`. */
+export interface MockSnippetString {
+  /** Raw snippet template string (`$1`, `${1:param}`, `$0`, etc.). */
+  value: string;
+}
+
 /** Completion candidate matching `vscode.CompletionItem`. */
 export interface MockCompletionItem {
   /** Optional out-of-band edits applied alongside insertion (e.g., header `use` auto-imports). */
@@ -224,8 +230,10 @@ export interface MockCompletionItem {
   detail?: string;
   /** Optional plain or Markdown documentation. */
   documentation?: string | MockMarkdownString;
-  /** Replacement text inserted on acceptance. */
-  insertText?: string;
+  /** Optional filter string matched against the document prefix inside `range`. */
+  filterText?: string;
+  /** Replacement text or snippet inserted on acceptance. */
+  insertText?: string | MockSnippetString;
   /** Zero-based `CompletionItemKind`. */
   kind?: number;
   /** Display label. */
@@ -835,6 +843,9 @@ export type SignatureInformationConstructor = new (
 /** Constructible `SignatureHelp` factory type. */
 export type SignatureHelpConstructor = new () => MockSignatureHelp;
 
+/** Constructible `SnippetString` factory type. */
+export type SnippetStringConstructor = new (value?: string) => MockSnippetString;
+
 /** Constructible `InlayHint` factory type. */
 export type InlayHintConstructor = new (
   position: MockPosition,
@@ -1394,6 +1405,17 @@ function createSignatureHelp(): MockSignatureHelp {
 }
 
 /**
+ * Constructor function backing `SnippetString`.
+ *
+ * @param value   Initial snippet template string (`''` by default).
+ */
+function createSnippetString(value = ''): MockSnippetString {
+  return Object.assign(Object.create(createSnippetString.prototype) as MockSnippetString, {
+    value,
+  });
+}
+
+/**
  * Constructor function backing `InlayHint`.
  *
  * @param position   Anchor position.
@@ -1527,6 +1549,25 @@ function registerProviderInBucket(bucket: unknown[], provider: unknown): MockDis
 const documentBuffers = new WeakMap<MockTextDocument, string>();
 
 /**
+ * Splices `replacement` over `range` inside `prevText` (preserving LF/CRLF line terminators).
+ *
+ * @param prevText      Full document buffer prior to the edit.
+ * @param range         Zero-based UTF-16 start/end positions to replace.
+ * @param replacement   Inserted text for `range`.
+ */
+function spliceRangeInText(prevText: string, range: MockRange, replacement: string): string {
+  const lineOffsets: number[] = [0];
+  for (let idx = 0; idx < prevText.length; idx += 1) {
+    if (prevText.codePointAt(idx) === 10) {
+      lineOffsets.push(idx + 1);
+    }
+  }
+  const startOff = (lineOffsets[range.start.line] ?? prevText.length) + range.start.character;
+  const endOff = (lineOffsets[range.end.line] ?? prevText.length) + range.end.character;
+  return prevText.slice(0, startOff) + replacement + prevText.slice(endOff);
+}
+
+/**
  * Mutates `document`'s text, increments `document.version`, and fires `onDidChangeTextDocument`.
  *
  * @param document      Open mock document to update.
@@ -1538,16 +1579,20 @@ export function changeMockDocument(
   nextText: string,
   changeRange?: MockRange
 ): void {
-  const prevLines = document.getText().split(DOC_LINE_SPLIT_RX);
+  const prevText = document.getText();
+  const prevLines = prevText.split(DOC_LINE_SPLIT_RX);
   const lastLineIdx = Math.max(0, prevLines.length - 1);
   const fullSpan = createRange(
     createPosition(0, 0),
     createPosition(lastLineIdx, (prevLines[lastLineIdx] ?? '').length)
   );
-  documentBuffers.set(document, nextText);
+  const fullUpdatedText = changeRange
+    ? spliceRangeInText(prevText, changeRange, nextText)
+    : nextText;
+  documentBuffers.set(document, fullUpdatedText);
   document.version += 1;
-  document.lineCount = nextText.split(DOC_LINE_SPLIT_RX).length;
-  document.eol = nextText.includes('\r\n') ? EndOfLine.CRLF : EndOfLine.LF;
+  document.lineCount = fullUpdatedText.split(DOC_LINE_SPLIT_RX).length;
+  document.eol = fullUpdatedText.includes('\r\n') ? EndOfLine.CRLF : EndOfLine.LF;
   changeDocEmitter.fire({
     contentChanges: [{ range: changeRange ?? fullSpan, text: nextText }],
     document,
@@ -1664,6 +1709,10 @@ export const SignatureInformation: SignatureInformationConstructor =
 /** Mock `vscode.SignatureHelp` constructor. */
 export const SignatureHelp: SignatureHelpConstructor =
   createSignatureHelp as unknown as SignatureHelpConstructor;
+
+/** Mock `vscode.SnippetString` constructor. */
+export const SnippetString: SnippetStringConstructor =
+  createSnippetString as unknown as SnippetStringConstructor;
 
 /** Mock `vscode.InlayHint` constructor. */
 export const InlayHint: InlayHintConstructor = createInlayHint as unknown as InlayHintConstructor;

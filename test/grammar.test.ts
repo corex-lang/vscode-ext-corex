@@ -1473,8 +1473,8 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
     }
   });
 
-  it('tokenizes all 54 canonical Phase 11.4b lint slugs and W0xxx warning codes cleanly', () => {
-    const all54Rules = [
+  it('tokenizes all 64 canonical Phase 11.4c lint slugs and W0xxx warning codes cleanly', () => {
+    const all64Rules = [
       ['W0002', 'unused-suppression'],
       ['W0003', 'missing-suppression-reason'],
       ['W0004', 'prefer-expect-over-allow'],
@@ -1500,6 +1500,9 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       ['W0210', 'manual-assign-or-swap'],
       ['W0211', 'unit-expression-body'],
       ['W0212', 'redundant-attr-some'],
+      ['W0213', 'duplicate-doc-entry'],
+      ['W0214', 'redundant-doc-type'],
+      ['W0215', 'non-canonical-doc-order'],
       ['W0216', 'noncanonical-import-locality'],
       ['W0217', 'intra-package-barrel-import'],
       ['W0218', 'redundant-modal-cast'],
@@ -1527,21 +1530,28 @@ describe('DR-25 @expect/@allow lint suppression attributes and // corex check:/f
       ['W0412', 'clone-on-copy'],
       ['W0413', 'trivially-copy-pass-by-ref'],
       ['W0414', 'identical-operands'],
+      ['W0415', 'unknown-doc-param'],
+      ['W0416', 'partial-doc-params'],
+      ['W0417', 'invalid-doc-marker'],
+      ['W0418', 'unknown-doc-error-variant'],
+      ['W0419', 'unsorted-doc-error-variants'],
+      ['W0420', 'missing-unsafe-doc'],
+      ['W0421', 'broken-doc-link'],
       ['W0422', 'redundant-bit-field-subwidth'],
       ['W0501', 'inlining-budget-exceeded'],
     ] as const;
 
-    expect(all54Rules).toHaveLength(54);
+    expect(all64Rules).toHaveLength(64);
     const catalogLines: string[] = [];
-    for (const [code, slug] of all54Rules) {
+    for (const [code, slug] of all64Rules) {
       catalogLines.push(`@expect(${code}, ${slug}, reason: "catalog parity")`);
     }
     catalogLines.push('pub fn catalog_anchor() {}');
 
     const tokens = tokenizeNonWhitespace(getCorexGrammar(), catalogLines.join('\n'));
-    assertStrictCorexScopeInvariants('phase114b-all-54-rules', tokens);
+    assertStrictCorexScopeInvariants('phase114c-all-64-rules', tokens);
 
-    for (const [code, slug] of all54Rules) {
+    for (const [code, slug] of all64Rules) {
       expect(findToken(tokens, code).leafScope).toBe('constant.other.lint-code.corex');
       expect(findToken(tokens, slug).leafScope).toBe('support.constant.lint-rule.corex');
     }
@@ -1786,6 +1796,18 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
       'support.constant.lint-rule.corex',
       'constant.other.lint-code.corex',
     ]);
+    expect(semScopes?.['enumMember.documentation']).toEqual([
+      'entity.name.type.enum-member.documentation.corex',
+      'variable.other.enummember.corex',
+    ]);
+    expect(semScopes?.['parameter.documentation']).toEqual([
+      'variable.parameter.documentation.corex',
+      'variable.parameter.corex',
+    ]);
+    expect(semScopes?.['typeParameter.documentation']).toEqual([
+      'entity.name.type.parameter.documentation.corex',
+      'entity.name.type.corex',
+    ]);
 
     const selfTokens = tokenizeNonWhitespace(
       getCorexGrammar(),
@@ -1800,8 +1822,8 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
     const useModTokens = tokenizeNonWhitespace(
       getCorexGrammar(),
       [
-        'use cx/str.{String};',
-        'use cx/async as async_rt.{TaskGroup, TaskHandle};',
+        'use cx/str.String;',
+        'use cx/async as async_rt & .{TaskGroup, TaskHandle};',
         'use cx/crypto;',
         'use cx/http;',
         'use cx/net;',
@@ -2086,12 +2108,12 @@ describe('Phase 11.4a surface grammar (DR-26, DR-29, DR-30, DR-31 @soa, DR-32) a
 
     const phase114aSnippet = [
       '@cfg(target.os == .Linux);',
-      'use cx/fs as fs.{BufReader as Reader, File, MAX_PATH};',
+      'use cx/fs & .{BufReader as Reader, File, MAX_PATH};',
       'use ../ir.MirBody;',
       'use ./helper;',
       'use pkg/http.{Request, StatusCode.{NotFound, Ok as HttpOk}};',
       'use core/ops.Drop as _;',
-      'use "github.com/corex-lang/json@1.2.0/wire" as wire.{Value};',
+      'use "github.com/corex-lang/json@1.2.0/wire" as wire & .Value;',
       '',
       '@soa pub struct Particle { pub x: f32, pub y: f32 }',
       '',
@@ -2147,9 +2169,9 @@ describe('Phase 11.4a surface grammar (DR-26, DR-29, DR-30, DR-31 @soa, DR-32) a
     expect(findToken(tokens, 'as', 0).leafScope).toBe('keyword.control.import.as.corex');
     expect(findToken(tokens, 'File').leafScope).toBe('entity.name.type.corex');
     expect(hasScopeMatching(findToken(tokens, 'MAX_PATH'), 'constant.other.caps.corex')).toBe(true);
-    expect(findToken(tokens, '../').leafScope).toBe('punctuation.separator.path.relative.corex');
+    expect(findToken(tokens, '../').leafScope).toBe('punctuation.accessor.relative.import.corex');
     expect(findToken(tokens, 'MirBody').leafScope).toBe('entity.name.type.corex');
-    expect(findToken(tokens, './').leafScope).toBe('punctuation.separator.path.relative.corex');
+    expect(findToken(tokens, './').leafScope).toBe('punctuation.accessor.relative.import.corex');
     expect(findToken(tokens, 'StatusCode').leafScope).toBe('entity.name.type.corex');
     expect(findToken(tokens, 'NotFound').leafScope).toBe('variable.other.enummember.corex');
     expect(findToken(tokens, 'HttpOk').leafScope).toBe('variable.other.enummember.corex');
@@ -2325,7 +2347,7 @@ describe('Phase 11.4b surface grammar (DR-31, ADR-26C–26F, SW-035) and < 250 m
 
   it('scopes ADR-31A modal casts (as, as%, as|, as?) cleanly without affecting use … as aliases or as_ identifiers', () => {
     const modalCastSnippet = [
-      'use cx/io as io_mod.{Read as IoRead};',
+      'use cx/io as io_mod & .Read as IoRead;',
       'pub fn convert_values(x: u32, f: f64): u16? {',
       '    let wide = x as u64;',
       '    let low_byte = x as% u8;',
@@ -2581,6 +2603,237 @@ describe('Phase 11.4b surface grammar (DR-31, ADR-26C–26F, SW-035) and < 250 m
       const elapsed = performance.now() - startTime;
       expect(result.stoppedEarly).toBe(false);
       expect(elapsed).toBeLessThan(250);
+    }
+  });
+});
+
+// ---- Phase 11.4c DR-27 Structured Docs & DR-33 Dual Imports ----
+
+describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & . dual imports', () => {
+  it('scopes #doc-structured-entries (: T:, : param:, =>, ! Variant:, ! Outer.Inner:, ?, unsafe:) and ignores +4-space continuations', () => {
+    const docSnippet = [
+      '/| Parses an aligned integer or returns `.None` when absent.',
+      '/|',
+      '/| - POSIX: CommonMark bullet list item (never misparsed as a param sigil).',
+      '/|',
+      '/| : T: Target signed integer type.',
+      '/| : ALIGN: Guaranteed byte alignment (`2..=64`).',
+      '/| : input_slice: UTF-8 byte slice without whitespace,',
+      '/|     => +4-space hanging continuation must NOT highlight as a return sigil,',
+      '/|     -> +4-space hanging continuation must NOT trigger retired-arrow invalid.*,',
+      '/|     : not_a_param: +4-space continuation colon stays ordinary prose,',
+      '/|     ! NotAnError: +4-space continuation bang stays ordinary prose,',
+      '/|     ? +4-space continuation question mark stays ordinary prose,',
+      '/|     unsafe: +4-space continuation unsafe stays ordinary prose.',
+      '/|: radix: Spaceless `/|: radix:` delimiter still binds parameter `radix`.',
+      '/| => Parsed signed integer value in `T`.',
+      '/| ! Empty: `input_slice` was empty.',
+      '/| ! Io.UnexpectedEof: Underlying stream closed mid-token.',
+      '/| ? Input stream was not configured.',
+      '/| unsafe: `raw_ptr` must be non-null and aligned to `ALIGN` bytes.',
+      'pub unsafe fn parse_aligned[T: Signed, const ALIGN: usize](',
+      '    input_slice: str,',
+      '    radix: u32,',
+      '    raw_ptr: *u8,',
+      '): T?!CliError {',
+      '    _ = (input_slice, radix, raw_ptr);',
+      '    return .Ok(.None);',
+      '}',
+    ].join('\n');
+
+    const grammar = getCorexGrammar();
+    const tokens = tokenizeNonWhitespace(grammar, docSnippet);
+    assertStrictCorexScopeInvariants('dr27-structured-doc-entries-and-continuations', tokens);
+
+    // Type & const generic `: T:` and `: ALIGN:`:
+    expect(findToken(tokens, ':', 0).leafScope).toBe(
+      'keyword.operator.documentation.param.begin.corex'
+    );
+    expect(findToken(tokens, 'T', 0).leafScope).toBe(
+      'entity.name.type.parameter.documentation.corex'
+    );
+    expect(findToken(tokens, ':', 1).leafScope).toBe(
+      'punctuation.separator.documentation.param.end.corex'
+    );
+    expect(findToken(tokens, 'ALIGN', 0).leafScope).toBe(
+      'entity.name.type.parameter.documentation.corex'
+    );
+
+    // Value parameters `: input_slice:` and spaceless `/|: radix:`:
+    expect(findToken(tokens, 'input_slice', 0).leafScope).toBe(
+      'variable.parameter.documentation.corex'
+    );
+    expect(findToken(tokens, 'radix', 0).leafScope).toBe('variable.parameter.documentation.corex');
+
+    // Return `=>`, error variants `! Empty:` and `! Io.UnexpectedEof:`, optional `?`, and `unsafe:`:
+    expect(findToken(tokens, '=>', 0).leafScope).toBe(
+      'keyword.operator.documentation.return.corex'
+    );
+    expect(findToken(tokens, '!', 0).leafScope).toBe('keyword.operator.documentation.error.corex');
+    expect(findToken(tokens, 'Empty').leafScope).toBe(
+      'entity.name.type.enum-member.documentation.corex'
+    );
+    expect(findToken(tokens, ':', 8).leafScope).toBe(
+      'punctuation.separator.documentation.error.end.corex'
+    );
+    expect(findToken(tokens, '!', 1).leafScope).toBe('keyword.operator.documentation.error.corex');
+    expect(findToken(tokens, 'Io.UnexpectedEof').leafScope).toBe(
+      'entity.name.type.enum-member.documentation.corex'
+    );
+    expect(findToken(tokens, ':', 9).leafScope).toBe(
+      'punctuation.separator.documentation.error.end.corex'
+    );
+    expect(findToken(tokens, '?', 0).leafScope).toBe(
+      'keyword.operator.documentation.optional.corex'
+    );
+    expect(findToken(tokens, 'unsafe', 0).leafScope).toBe(
+      'storage.modifier.unsafe.documentation.corex'
+    );
+    expect(findToken(tokens, ':', 10).leafScope).toBe(
+      'punctuation.separator.documentation.unsafe.end.corex'
+    );
+
+    // Verify zero structured-entry scopes leaked onto `+4`-space continuation lines (`7..12`):
+    for (const tok of tokens) {
+      if (tok.line >= 7 && tok.line <= 12 && tok.lexeme !== '/|') {
+        expect(tok.leafScope).toBe('comment.line.documentation.corex');
+      }
+    }
+
+    // Verify retired `/| ->` and `/|->` (at most 1 space after `/|`) trigger `invalid.deprecated.*`:
+    for (const retiredDoc of [
+      '/| -> old return\npub fn f(): u32 => 1;',
+      '/|-> old return\npub fn f(): u32 => 1;',
+    ]) {
+      const retiredTokens = tokenizeNonWhitespace(grammar, retiredDoc);
+      expect(findToken(retiredTokens, '->').leafScope).toBe(
+        'invalid.deprecated.documentation.retired-arrow.corex'
+      );
+    }
+  });
+
+  it('distinguishes [SymbolPath] and [`SymbolPath`] intra-doc links from [Label](https://…), `Vec[u8]`, [0], and // comments', () => {
+    const linksSnippet = [
+      '/# Module linking [cx.col.Vec], [`Arena.with_capacity`], [./fs.File], and [../ir/mir.MirBody].',
+      '/# Keeps [Guide](https://corex.dev/docs), `Vec[u8]`, array `[0]`, and [ref][id] distinct.',
+      '/# [id]: https://corex.dev/id',
+      '/| Item doc linking [ParseIntError.Overflow] and [`parse_int_radix`] vs [RFC](https://ietf.org).',
+      '/| - [x] Completed GFM task-list item (never scoped as an intra-doc `[x]` symbol link).',
+      '/| : input: Slice resolved via [`cx.str.is_valid_utf8`].',
+      '// [1] Ordinary // comment [NotADocLink] keeps normal comment scope.',
+      'pub fn doc_links(input: str) { _ = input; }',
+    ].join('\n');
+
+    const tokens = tokenizeNonWhitespace(getCorexGrammar(), linksSnippet);
+    assertStrictCorexScopeInvariants('dr27-intra-doc-links', tokens);
+
+    // Intra-doc links in `/#` and `/|` (both plain `[…]` and backticked `` [`…`] ``):
+    for (const symTarget of [
+      'cx.col.Vec',
+      'Arena.with_capacity',
+      './fs.File',
+      '../ir/mir.MirBody',
+      'ParseIntError.Overflow',
+      'parse_int_radix',
+      'cx.str.is_valid_utf8',
+    ]) {
+      const symTok = findToken(tokens, symTarget);
+      expect(symTok.leafScope).toBe('entity.name.reference.symbol.documentation.corex');
+      expect(hasScopeMatching(symTok, 'meta.link.symbol.intra-doc.corex')).toBe(true);
+    }
+    expect(findToken(tokens, '[', 0).leafScope).toBe(
+      'punctuation.definition.link.symbol.begin.corex'
+    );
+    expect(findToken(tokens, ']', 0).leafScope).toBe(
+      'punctuation.definition.link.symbol.end.corex'
+    );
+    expect(findToken(tokens, '`', 0).leafScope).toBe('punctuation.definition.raw.markdown.corex');
+    expect(findToken(tokens, '`', 1).leafScope).toBe('punctuation.definition.raw.markdown.corex');
+
+    // Standard Markdown `[Guide](https://…)` and `[RFC](https://…)` links stay Markdown URL links:
+    expect(findToken(tokens, 'Guide').leafScope).toBe('comment.raw.markdown.corex');
+    expect(findToken(tokens, 'https://corex.dev/docs').leafScope).toBe(
+      'markup.underline.link.markdown.corex'
+    );
+    expect(findToken(tokens, 'RFC').leafScope).toBe('comment.raw.markdown.corex');
+    expect(findToken(tokens, 'https://ietf.org').leafScope).toBe(
+      'markup.underline.link.markdown.corex'
+    );
+
+    // Inline code `` `Vec[u8]` `` stays `comment.raw.markdown.corex`, GFM `- [x]` and `// [NotADocLink]` are untouched:
+    expect(findToken(tokens, 'Vec[u8]').leafScope).toBe('comment.raw.markdown.corex');
+    for (const tok of tokens) {
+      if (tok.line === 4 || tok.line === 6) {
+        expect(hasScopeMatching(tok, 'meta.link.symbol.intra-doc.corex')).toBe(false);
+      }
+    }
+  });
+
+  it('scopes DR-33 & . dual imports, unbraced StatusCode.Ok, quiet relative prefixes, and retired as mod.{…} / self', () => {
+    const dr33ValidSnippet = [
+      'pub use ./col & .{Deque, Map, Set, Vec};',
+      'pub use ./str & .String;',
+      'use ../fs & .FsError;',
+      'use cx/fs as vfs & .{BufReader as Reader, Mode.{Read, Write}};',
+      'use cx/http.StatusCode.Ok;',
+      'use cx/http.{Request, StatusCode.NotFound};',
+      'use "github.com/corex-lang/json@1.2.0/wire" as wire & .{Client as HttpClient, Status.Ready};',
+      'pub fn check_imports() {}',
+    ].join('\n');
+
+    const grammar = getCorexGrammar();
+    const tokens = tokenizeNonWhitespace(grammar, dr33ValidSnippet);
+    assertStrictCorexScopeInvariants('dr33-valid-dual-and-unbraced-imports', tokens);
+
+    expect(findToken(tokens, './', 0).leafScope).toBe('punctuation.accessor.relative.import.corex');
+    expect(findToken(tokens, './', 1).leafScope).toBe('punctuation.accessor.relative.import.corex');
+    expect(findToken(tokens, '../').leafScope).toBe('punctuation.accessor.relative.import.corex');
+    for (let occ = 0; occ < 5; occ += 1) {
+      expect(findToken(tokens, '&', occ).leafScope).toBe(
+        'punctuation.separator.conjunction.import.corex'
+      );
+    }
+    expect(findToken(tokens, '{', 0).leafScope).toBe('punctuation.section.braces.begin.corex');
+    expect(findToken(tokens, '}', 0).leafScope).toBe('punctuation.section.braces.end.corex');
+    expect(findToken(tokens, ',', 0).leafScope).toBe('punctuation.separator.comma.corex');
+    expect(findToken(tokens, 'String').leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, 'FsError').leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, 'vfs').leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'StatusCode', 0).leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, 'Ok').leafScope).toBe('variable.other.enummember.corex');
+    expect(findToken(tokens, 'StatusCode', 1).leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, 'NotFound').leafScope).toBe('variable.other.enummember.corex');
+    expect(findToken(tokens, 'Status').leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, 'Ready').leafScope).toBe('variable.other.enummember.corex');
+
+    // Retired `as fs.{…}`, `as vfs.Sym`, and `{self, …}` emit `invalid.illegal.*`:
+    for (const retiredUse of [
+      'use ./fs as fs.{FsError};',
+      'use cx/fs as vfs.BufReader;',
+      'pub use ./col as col.{Map, Vec};',
+    ]) {
+      const badTokens = tokenizeNonWhitespace(grammar, retiredUse);
+      expect(findToken(badTokens, 'as').leafScope).toBe(
+        'invalid.illegal.retired-as-dot-import.corex'
+      );
+    }
+    const selfUseTokens = tokenizeNonWhitespace(grammar, 'use ./fs.{self, File};');
+    expect(findToken(selfUseTokens, 'self').leafScope).toBe(
+      'invalid.illegal.retired-self-import.corex'
+    );
+
+    // 50,000-character non-backtracking O(n) stress across DR-27 and DR-33 rules (< 250 ms):
+    const dr27And33StressLines = [
+      `/| ! ${'OuterError.'.repeat(4600)}unclosed_without_colon`,
+      `/| [${'pkg_segment.'.repeat(4200)}unclosed_intra_doc_link`,
+      `use ./fs & .{${'SymbolName, '.repeat(4200)}TailSymbol};`,
+    ];
+    for (const stressLine of dr27And33StressLines) {
+      expect(stressLine.length).toBeGreaterThanOrEqual(50_000);
+      const startTime = performance.now();
+      const res = grammar.tokenizeLine(stressLine, INITIAL);
+      expect(res.stoppedEarly).toBe(false);
+      expect(performance.now() - startTime).toBeLessThan(250);
     }
   });
 });
