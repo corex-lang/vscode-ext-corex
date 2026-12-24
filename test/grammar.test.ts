@@ -3,7 +3,7 @@
  *
  * Loads live `vscode-oniguruma` (`onig.wasm`) and `vscode-textmate` grammars for `source.corex`
  * and `markdown.corex.codeblock`, verifying all 3 scope invariants across `../corex/core/` modules,
- * `../corex/docs/COMPARISONS.md` showcases, and the complete `DR-22`–`DR-32` (`Phase 11.4b`) taxonomy.
+ * `../corex/docs/COMPARISONS.md` showcases, and the complete `DR-22`–`DR-33` (`Phase 11.4c`) taxonomy.
  *
  * Enforces non-backtracking `O(n)` execution across `4,000`- and `50,000`-character adversarial inputs.
  */
@@ -2826,6 +2826,9 @@ describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & 
     const dr27And33StressLines = [
       `/| ! ${'OuterError.'.repeat(4600)}unclosed_without_colon`,
       `/| [${'pkg_segment.'.repeat(4200)}unclosed_intra_doc_link`,
+      `/| ${'[foo.bar.'.repeat(5600)}unclosed`,
+      `/| ${'[label](https://a.b/'.repeat(2550)}unclosed`,
+      `// ${'[label](https://a.b/'.repeat(2550)}unclosed`,
       `use ./fs & .{${'SymbolName, '.repeat(4200)}TailSymbol};`,
     ];
     for (const stressLine of dr27And33StressLines) {
@@ -2835,5 +2838,136 @@ describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & 
       expect(res.stoppedEarly).toBe(false);
       expect(performance.now() - startTime).toBeLessThan(250);
     }
+  });
+
+  it('closes /| and /# fenced blocks without zombie raw-fence leaks, ignores 4-space indented fences, and aligns [SymbolPath] & indentation rules', async () => {
+    const grammar = getCorexGrammar();
+
+    // F-01: Closing ``` / ~~~ fences must NEVER open a zombie raw fence swallowing post-fence structured entries:
+    const postFenceDocSnippet = [
+      '/| Executes a fenced example and documents full structured contracts.',
+      '/|',
+      '/| ```cx',
+      '/| let sample_val = 42_u32;',
+      '/| ```',
+      '/|',
+      '/| ```md',
+      '/| Nested 4-space CommonMark indented fence stays inside outer md block:',
+      '/|     ```cx',
+      '/|     -> arrow inside 4-space indented fence inside md block',
+      '/|     ```',
+      '/| -> still inside outer md block until 0..3-space closing fence below',
+      '/| ```',
+      '/|',
+      '/| ~~~text',
+      '/| -> arrow inside tilde raw diagram block',
+      '/|     ~~~',
+      '/| ~~~',
+      '/|',
+      '/| See [Span]: exact byte range across [../../ir/mir.MirBody], [`u8`], and [u32.MAX].',
+      '/|',
+      '/| : T: Decoded output element type.',
+      '/| : src_ptr: Source byte pointer.',
+      '/| => Decoded value when non-empty.',
+      '/| ! Io.UnexpectedEof: Stream closed before header boundary.',
+      '/| ? Input slice was empty.',
+      '/| unsafe: `src_ptr` must reference readable aligned storage.',
+      'pub unsafe fn post_fence_probe[T: Copy](src_ptr: *u8, /): T?!FsError {',
+      '    _ = src_ptr;',
+      '    return .Ok(.None);',
+      '}',
+    ].join('\n');
+
+    const fenceTokens = tokenizeNonWhitespace(grammar, postFenceDocSnippet);
+    assertStrictCorexScopeInvariants('f01-post-fence-structured-entries', fenceTokens);
+
+    expect(findToken(fenceTokens, 'sample_val').leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(fenceTokens, 'T', 0).leafScope).toBe(
+      'entity.name.type.parameter.documentation.corex'
+    );
+    expect(findToken(fenceTokens, 'src_ptr', 0).leafScope).toBe(
+      'variable.parameter.documentation.corex'
+    );
+    expect(findToken(fenceTokens, '=>').leafScope).toBe(
+      'keyword.operator.documentation.return.corex'
+    );
+    expect(findToken(fenceTokens, '!').leafScope).toBe(
+      'keyword.operator.documentation.error.corex'
+    );
+    expect(findToken(fenceTokens, 'Io.UnexpectedEof').leafScope).toBe(
+      'entity.name.type.enum-member.documentation.corex'
+    );
+    expect(findToken(fenceTokens, '?').leafScope).toBe(
+      'keyword.operator.documentation.optional.corex'
+    );
+    expect(findToken(fenceTokens, 'unsafe', 0).leafScope).toBe(
+      'storage.modifier.unsafe.documentation.corex'
+    );
+    for (const expectedLink of ['Span', '../../ir/mir.MirBody', 'u8', 'u32.MAX']) {
+      const linkTok = findToken(fenceTokens, expectedLink);
+      expect(linkTok.leafScope).toBe('entity.name.reference.symbol.documentation.corex');
+      expect(hasScopeMatching(linkTok, 'meta.link.symbol.intra-doc.corex')).toBe(true);
+    }
+
+    // F-03: Negative `[SymbolPath]` parity with `doc_ast.zig` (`[ref][id]`, `&[Item]`, `Vec[T]`, `![alt]`, `[u8]`, `[Foo.bar/baz]`):
+    const negativeLinkSnippet = [
+      '/# [id]: https://corex.dev/reference',
+      '/| Rejects [ref][id], &[Item], Vec[T], ![alt], [u8], [usize], and [Foo.bar/baz].',
+      '/| Accepts mid-line [Span]: byte range, [`u8`], [u32.MAX], and [../../ir/mir.MirBody].',
+      'use ./io.SeekMode.{.Start, .End};',
+      'use ./io.SeekMode.{Start, End};',
+      'use ./fs & .FsError;',
+      'pub fn link_parity_anchor() {}',
+    ].join('\n');
+
+    const parityTokens = tokenizeNonWhitespace(grammar, negativeLinkSnippet);
+    assertStrictCorexScopeInvariants('f03-doc-ast-link-and-use-parity', parityTokens);
+
+    for (const tok of parityTokens) {
+      if (tok.line === 0 || tok.line === 1) {
+        expect(
+          hasScopeMatching(tok, 'meta.link.symbol.intra-doc.corex'),
+          `Unexpected intra-doc link on line ${tok.line + 1}: ${JSON.stringify(tok.lexeme)}`
+        ).toBe(false);
+      }
+    }
+    for (const positiveSym of ['Span', 'u8', 'u32.MAX', '../../ir/mir.MirBody']) {
+      const posTok = findToken(parityTokens, positiveSym);
+      expect(posTok.leafScope).toBe('entity.name.reference.symbol.documentation.corex');
+      expect(hasScopeMatching(posTok, 'meta.link.symbol.intra-doc.corex')).toBe(true);
+    }
+    expect(findToken(parityTokens, 'Start', 0).leafScope).toBe('variable.other.enummember.corex');
+    expect(findToken(parityTokens, 'End', 0).leafScope).toBe('variable.other.enummember.corex');
+    expect(findToken(parityTokens, 'Start', 1).leafScope).toBe('variable.other.enummember.corex');
+    expect(findToken(parityTokens, 'End', 1).leafScope).toBe('variable.other.enummember.corex');
+    expect(findToken(parityTokens, '&').leafScope).toBe(
+      'punctuation.separator.conjunction.import.corex'
+    );
+    expect(findToken(parityTokens, 'FsError').leafScope).toBe('entity.name.type.corex');
+
+    // F-05: `language-configuration.json` excludes `/|` and `/#` docstrings from `increaseIndentPattern` and bracket `onEnterRules`:
+    const langCfg = JSON.parse(
+      await readFile(LANGUAGE_CONFIG_PATH, 'utf8')
+    ) as LanguageConfigurationSchema;
+    const incRx = new RegExp(langCfg.indentationRules?.increaseIndentPattern ?? '^$');
+    expect(incRx.test('pub fn open_block() {')).toBe(true);
+    expect(incRx.test('pub fn open_with_doc() { /| trailing doc')).toBe(true);
+    expect(incRx.test('    .Some(val) =>')).toBe(true);
+    expect(incRx.test('/| pub fn doc_example() {')).toBe(false);
+    expect(incRx.test('/| =>')).toBe(false);
+    expect(incRx.test('/# Module section (')).toBe(false);
+    expect(incRx.test('    // commented_out() {')).toBe(false);
+
+    const enterRules = langCfg.onEnterRules ?? [];
+    const braceEnterRx = new RegExp(enterRules[2]?.beforeText ?? '^$');
+    const bracketEnterRx = new RegExp(enterRules[3]?.beforeText ?? '^$');
+    const parenEnterRx = new RegExp(enterRules[4]?.beforeText ?? '^$');
+    expect(braceEnterRx.test('pub struct Node {')).toBe(true);
+    expect(braceEnterRx.test('let val = 1; /| {')).toBe(false);
+    expect(braceEnterRx.test('/# {')).toBe(false);
+    expect(bracketEnterRx.test('let items = [')).toBe(true);
+    expect(bracketEnterRx.test('/| [')).toBe(false);
+    expect(parenEnterRx.test('call_fn(')).toBe(true);
+    expect(parenEnterRx.test('/| (')).toBe(false);
   });
 });

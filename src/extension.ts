@@ -764,7 +764,10 @@ function toVsDoc(docVal: unknown): string | MarkdownString | undefined {
   return docVal.kind === 'markdown'
     ? mkHtmlMd(
         rawMd
-          .replace(/[⚠✗] [^\n •<]+/g, (hit) => wrapThemeSpan(hit, diagFg(hit[0] === '✗')))
+          .replace(
+            /```[\s\S]*?```|~~~[\s\S]*?~~~|``[^`\n]*(?:`(?!`)[^`\n]*)*``|`[^`\n]*`|[⚠✗] [^\n •<]+/g,
+            (hit) => (hit < '⚠' ? hit : wrapThemeSpan(hit, diagFg(hit[0] === '✗')))
+          )
           .replace(/(?<=\n<sub>)[\s\S]*?(?=<\/sub>)/g, (hit) => wrapThemeSpan(hit))
       )
     : rawMd;

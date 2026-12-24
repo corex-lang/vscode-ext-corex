@@ -418,7 +418,7 @@
           }
         },
         {
-          "match": "(\\[)((?>[^\\]\\r\\n]+))(\\]\\()((?>[^\\)\\s\\r\\n]+))(\\))",
+          "match": "(\\[)([^\\[\\]\\r\\n]++)(\\]\\()([^()\\s\\[\\]\\r\\n]++)(\\))",
           "captures": {
             "1": { "name": "punctuation.definition.comment.corex" },
             "2": { "name": "comment.raw.markdown.corex" },
@@ -511,49 +511,54 @@
       "patterns": [
         {
           "name": "markup.raw.block.markdown.corex",
-          "begin": "\\G[ \\t]*(```+)[ \\t]*(cx|corex)\\b([^`~\\r\\n]*)$",
+          "begin": "\\G ? {0,3}(```++)[ \\t]*(cx|corex)\\b([^`~\\r\\n]*)$",
           "beginCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" },
             "2": { "name": "comment.raw.markdown.corex" },
             "3": { "name": "comment.raw.markdown.corex" }
           },
-          "while": "\\G(?![ \\t]*\\1`*[ \\t]*$)",
+          "end": "\\G ? {0,3}(\\1`*+)[ \\t]*$",
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.comment.corex" }
+          },
           "patterns": [{ "include": "#core-rules" }]
         },
         {
           "name": "markup.raw.block.markdown.corex",
-          "begin": "\\G[ \\t]*(~~~+)[ \\t]*(cx|corex)\\b([^`~\\r\\n]*)$",
+          "begin": "\\G ? {0,3}(~~~++)[ \\t]*(cx|corex)\\b([^`~\\r\\n]*)$",
           "beginCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" },
             "2": { "name": "comment.raw.markdown.corex" },
             "3": { "name": "comment.raw.markdown.corex" }
           },
-          "while": "\\G(?![ \\t]*\\1~*[ \\t]*$)",
+          "end": "\\G ? {0,3}(\\1~*+)[ \\t]*$",
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.comment.corex" }
+          },
           "patterns": [{ "include": "#core-rules" }]
         },
         {
           "name": "comment.raw.markdown.corex",
-          "begin": "\\G[ \\t]*(```+)(?![ \\t]*(?:cx|corex)\\b)([A-Za-z0-9_.+-]*)[ \\t]*$",
+          "begin": "\\G ? {0,3}(```++)(?![ \\t]*(?:cx|corex)\\b)([^`\\r\\n]*)$",
           "beginCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" },
             "2": { "name": "comment.raw.markdown.corex" }
           },
-          "while": "\\G(?![ \\t]*\\1`*[ \\t]*$)"
+          "end": "\\G ? {0,3}(\\1`*+)[ \\t]*$",
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.comment.corex" }
+          }
         },
         {
           "name": "comment.raw.markdown.corex",
-          "begin": "\\G[ \\t]*(~~~+)(?![ \\t]*(?:cx|corex)\\b)([A-Za-z0-9_.+-]*)[ \\t]*$",
+          "begin": "\\G ? {0,3}(~~~++)(?![ \\t]*(?:cx|corex)\\b)([^\\r\\n]*)$",
           "beginCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" },
             "2": { "name": "comment.raw.markdown.corex" }
           },
-          "while": "\\G(?![ \\t]*\\1~*[ \\t]*$)"
-        },
-        {
-          "match": "\\G[ \\t]*(```+|~~~+)([A-Za-z0-9_.+-]*)[ \\t]*$",
-          "captures": {
-            "1": { "name": "punctuation.definition.comment.corex" },
-            "2": { "name": "comment.raw.markdown.corex" }
+          "end": "\\G ? {0,3}(\\1~*+)[ \\t]*$",
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.comment.corex" }
           }
         }
       ]
@@ -568,14 +573,8 @@
           }
         },
         {
-          "match": "(\\[)((?>[^\\]\\r\\n]+))(\\]\\()((?>[^\\)\\s\\r\\n]+))(\\))",
-          "captures": {
-            "1": { "name": "punctuation.definition.comment.corex" },
-            "2": { "name": "comment.raw.markdown.corex" },
-            "3": { "name": "punctuation.definition.comment.corex" },
-            "4": { "name": "markup.underline.link.markdown.corex" },
-            "5": { "name": "punctuation.definition.comment.corex" }
-          }
+          "comment": "CommonMark link reference definition ([id]: https://…): never highlighted as an intra-doc symbol link",
+          "match": "\\G[ \\t]*\\[[^\\[\\]\\r\\n]++\\]:(?=[ \\t]|$)"
         },
         {
           "comment": "GFM task-list checkbox (- [x], * [X], 1. [ ]): never highlighted as an intra-doc [x] symbol link",
@@ -584,7 +583,7 @@
         {
           "comment": "DR-27 casing-disambiguated intra-doc symbol link: [SymbolPath] or [`SymbolPath`]",
           "name": "meta.link.symbol.intra-doc.corex",
-          "match": "(\\[)(`?)((?:\\.\\.?/)?[A-Za-z_][A-Za-z0-9_]*+(?:[/.][A-Za-z_][A-Za-z0-9_]*+)*+)(\\2)(\\])(?![(:\\[])",
+          "match": "(?<![\\\\!&\\[\\])>A-Za-z0-9_])(\\[)(?!(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\])(`?)((?:\\./|(?:\\.\\./)++)?[A-Za-z_][A-Za-z0-9_]*+(?:/[A-Za-z_][A-Za-z0-9_]*+)*+(?:\\.[A-Za-z_][A-Za-z0-9_]*+)*+)(\\2)(\\])(?![(\\[])",
           "captures": {
             "1": { "name": "punctuation.definition.link.symbol.begin.corex" },
             "2": { "name": "punctuation.definition.raw.markdown.corex" },

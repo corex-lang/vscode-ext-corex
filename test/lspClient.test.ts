@@ -2466,6 +2466,36 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     expect(await readHoverMd(errSrc, String.raw`bad \u{D800}`, String.raw`\u{D800}`)).toContain(
       '<span style="color:var(--vscode-editorError-foreground);">✗ UTF-16 surrogate half'
     );
+
+    // F-04: Backticked `` `✗ +6.50%` `` / `` `⚠ slow` `` and fenced ```cx blocks stay uncorrupted while footer `<sub>⚠ …</sub>` tints:
+    const benchDocSrc = [
+      '/| Formats a monochrome delta cell (`✓ -4.20%`, `✗ +6.50%`, `⚠ +1.10%`, ``✗ `raw` cell``).',
+      '/|',
+      '/| ```cx',
+      '/| // ✗ regression sample inside fenced docstring code block',
+      '/| let delta = "⚠ sample";',
+      '/| ```',
+      'pub fn format_delta_probe(lhs: i32, rhs: i32, /): i32 {',
+      '    return lhs / rhs;',
+      '}',
+      '',
+    ].join('\n');
+    changeMockDocument(escDoc, benchDocSrc);
+    const benchHoverMd = await readHoverMd(
+      benchDocSrc,
+      'pub fn format_delta_probe',
+      'format_delta_probe'
+    );
+    expect(benchHoverMd).toContain('`✗ +6.50%`');
+    expect(benchHoverMd).toContain('`⚠ +1.10%`');
+    expect(benchHoverMd).toContain('``✗ `raw` cell``');
+    expect(benchHoverMd).not.toContain('`<span');
+    expect(benchHoverMd).not.toContain('✗ +6.50%</span>');
+    expect(benchHoverMd).not.toContain('⚠ +1.10%</span>');
+    expect(benchHoverMd).not.toContain('✗ regression sample</span>');
+    expect(benchHoverMd).toContain(
+      '<span style="color:var(--vscode-editorWarning-foreground);">⚠ may panic</span>'
+    );
   }, 20_000);
 });
 
