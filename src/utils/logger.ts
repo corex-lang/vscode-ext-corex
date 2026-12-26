@@ -12,6 +12,9 @@ import {
   CodeAction,
   CodeActionKind,
   CodeLens,
+  Color,
+  ColorInformation,
+  ColorPresentation,
   commands,
   CompletionItem,
   CompletionList,
@@ -63,6 +66,9 @@ export {
   CodeAction,
   CodeActionKind,
   CodeLens,
+  Color,
+  ColorInformation,
+  ColorPresentation,
   commands,
   CompletionItem,
   CompletionList,
@@ -114,10 +120,10 @@ function ensureChannel(): OutputChannel {
  * @param maxLength   Maximum UTF-16 code-unit length for `detail`.
  */
 function appendLogLine(glyph: string, message: string, detail?: unknown, maxLength = 4096): void {
-  const errText = detail instanceof ErrCtor ? (detail.stack ?? detail.message) : `${detail ?? ''}`;
+  const errText = (detail instanceof ErrCtor && detail.stack) || `${detail ?? ''}`;
   ensureChannel().appendLine(
     `[${new Date().toISOString()}] ${glyph} ${message}${
-      errText && `\n${errText.length > maxLength ? `${errText.slice(0, maxLength)}…` : errText}`
+      errText && `\n${errText.slice(0, maxLength)}${errText[maxLength] ? '…' : ''}`
     }`
   );
 }
@@ -136,25 +142,20 @@ export function showOutputChannel(isPreservingFocus?: boolean): void {
   ensureChannel().show(Boolean(isPreservingFocus));
 }
 
-/** Appends informational, warning, and error lifecycle messages to the `CoreX` output channel. */
-export const [logInfo, logWarn, logError] = ([...'•⚠✗'] as [string, string, string]).map(
-  (glyph) => (message: string, error?: unknown) => appendLogLine(glyph, message, error)
+/** Appends lifecycle (`•`, `⚠`, `✗`) and JSON-RPC 2.0 traffic (`▸`) messages to the `CoreX` output channel. */
+export const [logInfo, logWarn, logError, logTrace] = (
+  [...'•⚠✗▸'] as [string, string, string, string]
+).map(
+  (glyph, idx) => (arg1: string, arg2?: unknown, arg3?: string) =>
+    idx > 2
+      ? appendLogLine(`${glyph} ${arg1[0] === 's' ? '->' : '<-'}`, arg2 as string, arg3, 16_384)
+      : appendLogLine(glyph, arg1, arg2)
 ) as [
   (message: string, error?: unknown) => void,
   (message: string, error?: unknown) => void,
   (message: string, error?: unknown) => void,
+  (direction: 'send' | 'receive', summary: string, payload?: string) => void,
 ];
-
-/**
- * Appends a JSON-RPC 2.0 traffic trace entry to the `CoreX` output channel.
- *
- * @param direction   Message direction (`'send'` to server or `'receive'` from server).
- * @param summary     Concise method/id header line.
- * @param payload     Optional serialized JSON body when `corex.trace.server` is `'verbose'`.
- */
-export function logTrace(direction: 'send' | 'receive', summary: string, payload?: string): void {
-  appendLogLine(`▸ ${direction[0] === 's' ? '->' : '<-'}`, summary, payload, 16_384);
-}
 
 /** Disposes the `CoreX` output channel if it was initialized. */
 export function disposeLogger(): void {

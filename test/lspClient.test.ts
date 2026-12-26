@@ -45,6 +45,7 @@ import type {
 import { disposeLogger } from '@/utils/logger';
 import {
   changeMockDocument,
+  Color,
   commands,
   createMockCancelToken,
   DiagnosticSeverity,
@@ -71,6 +72,9 @@ import {
 import type {
   MockCodeAction,
   MockCodeLens,
+  MockColor,
+  MockColorInformation,
+  MockColorPresentation,
   MockCompletionList,
   MockDiagnostic,
   MockDisposable,
@@ -135,6 +139,21 @@ interface CodeLensProviderHandle {
     document: MockTextDocument,
     token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
   ) => Promise<MockCodeLens[] | null>;
+}
+
+/** Structural shape of a registered `DocumentColorProvider` in `vscode` mock. */
+interface ColorProviderHandle {
+  /** Queries replacement color presentations for `(color, context)`. */
+  readonly provideColorPresentations: (
+    color: MockColor,
+    context: { readonly document: MockTextDocument; readonly range: MockRange },
+    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+  ) => Promise<MockColorPresentation[] | null>;
+  /** Queries color swatches across `document`. */
+  readonly provideDocumentColors: (
+    document: MockTextDocument,
+    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+  ) => Promise<MockColorInformation[] | null>;
 }
 
 /** Structural shape of a registered `CompletionItemProvider` in `vscode` mock. */
@@ -2222,6 +2241,136 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
       expect(caughtErr.message).toBe('Timeout');
     }
     expect(protocolWarnings).toContain('Timeout: textDocument/semanticTokens/full');
+  });
+
+  it('registers ColorProvider and round-trips provideDocumentColors and provideColorPresentations edits', async () => {
+    const mockDir = await mkdtemp(path.join(tmpdir(), 'corex-color-'));
+    createdTempDirs.push(mockDir);
+    const colorServerScript = [
+      'let buf = Buffer.alloc(0);',
+      'function send(msg) {',
+      '  const body = JSON.stringify(msg);',
+      String.raw`  process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\r\n\r\n" + body);`,
+      '}',
+      'process.stdin.on("data", (chunk) => {',
+      '  buf = Buffer.concat([buf, chunk]);',
+      '  while (true) {',
+      String.raw`    const sep = buf.indexOf("\r\n\r\n");`,
+      '    if (sep < 0) break;',
+      String.raw`    const m = /content-length:\s*(\d+)/i.exec(buf.subarray(0, sep).toString("utf8"));`,
+      '    if (!m) break;',
+      '    const len = Number(m[1]);',
+      '    if (buf.length < sep + 4 + len) break;',
+      '    const msg = JSON.parse(buf.subarray(sep + 4, sep + 4 + len).toString("utf8"));',
+      '    buf = buf.subarray(sep + 4 + len);',
+      '    if (msg.method === "initialize") {',
+      '      send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { colorProvider: true } } });',
+      '    } else if (msg.method === "textDocument/documentColor") {',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        id: msg.id,',
+      '        result: [',
+      '          {',
+      '            color: { red: 0.4, green: 0.46666667, blue: 1, alpha: 1 },',
+      '            range: { start: { line: 1, character: 25 }, end: { line: 1, character: 31 } },',
+      '          },',
+      '          {',
+      '            color: { red: 1, green: 0.5, blue: 0, alpha: 1 },',
+      '            range: { start: { line: 2, character: 25 }, end: { line: 2, character: 45 } },',
+      '          },',
+      '        ],',
+      '      });',
+      '    } else if (msg.method === "textDocument/colorPresentation") {',
+      '      const c = msg.params.color;',
+      '      const r = msg.params.range;',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        id: msg.id,',
+      '        result: [',
+      '          {',
+      '            label: "255_u8, 128_u8, 0_u8, 128_u8",',
+      '            textEdit: { newText: "255_u8, 128_u8, 0_u8, 128_u8", range: r },',
+      '            additionalTextEdits: [',
+      '              {',
+      '                newText: c.alpha < 1 ? "rgba(" : "rgb(",',
+      '                range: { start: { line: 2, character: 21 }, end: { line: 2, character: 25 } },',
+      '              },',
+      '            ],',
+      '          },',
+      '          {',
+      '            label: \'hex("#FF800080")\',',
+      '            textEdit: { newText: \'"#FF800080"\', range: r },',
+      '            additionalTextEdits: [',
+      '              {',
+      '                newText: "hex(",',
+      '                range: { start: { line: 2, character: 21 }, end: { line: 2, character: 25 } },',
+      '              },',
+      '            ],',
+      '          },',
+      '        ],',
+      '      });',
+      '    } else if (msg.method === "shutdown") {',
+      '      send({ jsonrpc: "2.0", id: msg.id, result: null });',
+      '    } else if (msg.method === "exit") {',
+      '      process.exit(0);',
+      '    }',
+      '  }',
+      '});',
+    ].join('\n');
+    await writeFile(path.join(mockDir, 'lsp'), colorServerScript, 'utf8');
+
+    const paletteSource = [
+      'use cx/color.Color;',
+      'const ACCENT: Color = Color.hex("#67F");',
+      'const WARN: Color = Color.rgb(255_u8, 128_u8, 0_u8);',
+    ].join('\n');
+    const paletteDoc = openMockDocument({
+      fsPath: path.join(mockDir, 'palette.cx'),
+      text: paletteSource,
+    });
+    const untitledDoc = openMockDocument({ text: paletteSource, uri: 'untitled:Untitled-1' });
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([mockDir]);
+    setWorkspaceConfig({ executablePath: process.execPath, 'lsp.enable': true });
+
+    activate(createMockExtensionContext());
+    await waitUntil(
+      () => getMockState().statusBarItems[0]?.text === '$(check-all) CoreX',
+      'mock colorProvider LSP ready'
+    );
+
+    const mockState = getMockState();
+    expect(mockState.providers.color).toHaveLength(1);
+    const colorProvider = mockState.providers.color[0] as ColorProviderHandle;
+    const { token } = createMockCancelToken();
+
+    expect(await colorProvider.provideDocumentColors(untitledDoc, token)).toBeNull();
+
+    const swatches = await colorProvider.provideDocumentColors(paletteDoc, token);
+    expect(swatches).toEqual([
+      { color: new Color(0.4, 0.46666667, 1, 1), range: new Range(1, 25, 1, 31) },
+      { color: new Color(1, 0.5, 0, 1), range: new Range(2, 25, 2, 45) },
+    ]);
+
+    const swatchRange = new Range(2, 25, 2, 45);
+    const presentations = await colorProvider.provideColorPresentations(
+      new Color(1, 0.5, 0, 0.5),
+      { document: paletteDoc, range: swatchRange },
+      token
+    );
+    expect(presentations).toEqual([
+      {
+        additionalTextEdits: [{ newText: 'rgba(', range: new Range(2, 21, 2, 25) }],
+        label: '255_u8, 128_u8, 0_u8, 128_u8',
+        textEdit: { newText: '255_u8, 128_u8, 0_u8, 128_u8', range: swatchRange },
+      },
+      {
+        additionalTextEdits: [{ newText: 'hex(', range: new Range(2, 21, 2, 25) }],
+        label: 'hex("#FF800080")',
+        textEdit: { newText: '"#FF800080"', range: swatchRange },
+      },
+    ]);
   });
 
   it('serves concurrent documentSymbol, semanticTokens, hover, definition, and prepareRename across dense stdlib/cx tabs', async () => {

@@ -386,6 +386,36 @@ export interface MockThemeColor {
   readonly id: string;
 }
 
+/** Normalized RGBA color value matching `vscode.Color`. */
+export interface MockColor {
+  /** Opacity channel in `[0.0, 1.0]`. */
+  readonly alpha: number;
+  /** Blue channel in `[0.0, 1.0]`. */
+  readonly blue: number;
+  /** Green channel in `[0.0, 1.0]`. */
+  readonly green: number;
+  /** Red channel in `[0.0, 1.0]`. */
+  readonly red: number;
+}
+
+/** Color swatch range and RGBA value matching `vscode.ColorInformation`. */
+export interface MockColorInformation {
+  /** Swatch RGBA color value. */
+  color: MockColor;
+  /** Swatch document span. */
+  range: MockRange;
+}
+
+/** Color picker replacement item matching `vscode.ColorPresentation`. */
+export interface MockColorPresentation {
+  /** Optional companion edits applied alongside `textEdit`. */
+  additionalTextEdits?: MockTextEdit[];
+  /** Display label shown in the color picker header. */
+  label: string;
+  /** Optional primary replacement edit over the swatch span. */
+  textEdit?: MockTextEdit;
+}
+
 // --------------------- Host Surface Types ---------------------
 
 /** Mock VS Code output channel recording appended lines for test assertions. */
@@ -687,6 +717,8 @@ export interface MockProviderRegistry {
   readonly codeActions: unknown[];
   /** Active `CodeLensProvider` instances. */
   readonly codeLens: unknown[];
+  /** Active `DocumentColorProvider` instances. */
+  readonly color: unknown[];
   /** Active `CompletionItemProvider` instances. */
   readonly completion: unknown[];
   /** Trigger characters registered with the active `CompletionItemProvider`. */
@@ -890,6 +922,23 @@ export type SemanticTokensEditsConstructor = new (
 /** Constructible `ThemeColor` factory type. */
 export type ThemeColorConstructor = new (id: string) => MockThemeColor;
 
+/** Constructible `Color` factory type. */
+export type ColorConstructor = new (
+  red: number,
+  green: number,
+  blue: number,
+  alpha: number
+) => MockColor;
+
+/** Constructible `ColorInformation` factory type. */
+export type ColorInformationConstructor = new (
+  range: MockRange,
+  color: MockColor
+) => MockColorInformation;
+
+/** Constructible `ColorPresentation` factory type. */
+export type ColorPresentationConstructor = new (label: string) => MockColorPresentation;
+
 /** Constructible generic `EventEmitter` factory type. */
 export type EventEmitterConstructor = new <T = undefined>() => MockEventEmitter<T>;
 
@@ -1004,6 +1053,7 @@ const executedCommandsState: { readonly args: readonly unknown[]; readonly comma
 const providerRegistryState: MockProviderRegistry = {
   codeActions: [],
   codeLens: [],
+  color: [],
   completion: [],
   completionTriggerCharacters: [],
   definition: [],
@@ -1526,6 +1576,37 @@ function createThemeColor(id: string): MockThemeColor {
 }
 
 /**
+ * Constructor function backing `Color`.
+ *
+ * @param red     Red channel in `[0.0, 1.0]`.
+ * @param green   Green channel in `[0.0, 1.0]`.
+ * @param blue    Blue channel in `[0.0, 1.0]`.
+ * @param alpha   Opacity channel in `[0.0, 1.0]`.
+ */
+function createColor(red: number, green: number, blue: number, alpha: number): MockColor {
+  return { alpha, blue, green, red };
+}
+
+/**
+ * Constructor function backing `ColorInformation`.
+ *
+ * @param range   Swatch span in the document.
+ * @param color   Normalized RGBA color value.
+ */
+function createColorInformation(range: MockRange, color: MockColor): MockColorInformation {
+  return { color, range };
+}
+
+/**
+ * Constructor function backing `ColorPresentation`.
+ *
+ * @param label   Display label for the color picker candidate.
+ */
+function createColorPresentation(label: string): MockColorPresentation {
+  return { label };
+}
+
+/**
  * Registers `provider` in `bucket` and returns a `MockDisposable` that removes it on `dispose()`.
  *
  * @param bucket     Target provider array inside `providerRegistryState`.
@@ -1752,6 +1833,17 @@ export const SemanticTokensEdits: SemanticTokensEditsConstructor =
 /** Mock `vscode.ThemeColor` constructor. */
 export const ThemeColor: ThemeColorConstructor =
   createThemeColor as unknown as ThemeColorConstructor;
+
+/** Mock `vscode.Color` constructor. */
+export const Color: ColorConstructor = createColor as unknown as ColorConstructor;
+
+/** Mock `vscode.ColorInformation` constructor. */
+export const ColorInformation: ColorInformationConstructor =
+  createColorInformation as unknown as ColorInformationConstructor;
+
+/** Mock `vscode.ColorPresentation` constructor. */
+export const ColorPresentation: ColorPresentationConstructor =
+  createColorPresentation as unknown as ColorPresentationConstructor;
 
 /** Mock `vscode.EventEmitter` constructor. */
 export const EventEmitter: EventEmitterConstructor =
@@ -2089,6 +2181,9 @@ export const languages = {
   },
   registerCodeLensProvider(_selector: unknown, provider: unknown): MockDisposable {
     return registerProviderInBucket(providerRegistryState.codeLens, provider);
+  },
+  registerColorProvider(_selector: unknown, provider: unknown): MockDisposable {
+    return registerProviderInBucket(providerRegistryState.color, provider);
   },
   registerCompletionItemProvider(
     _selector: unknown,

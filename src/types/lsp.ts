@@ -272,6 +272,8 @@ export interface LspRenameOptions {
 export interface LspServerCapabilities {
   /** Quick-fix code action support. */
   readonly codeActionProvider?: boolean | LspCodeActionOptions;
+  /** Document color swatch and color picker presentation support. */
+  readonly colorProvider?: boolean;
   /** Dot, `@`, and lexical completion support. */
   readonly completionProvider?: LspCompletionOptions;
   /** Go-to-definition support. */
@@ -604,4 +606,34 @@ export interface LspPrepareRenameResult {
   readonly placeholder: string;
   /** Exact identifier token range to replace. */
   readonly range: LspRange;
+}
+
+/** Normalized `[0.0, 1.0]` RGBA color channels on the LSP 3.17 wire. */
+export interface LspColor {
+  /** Opacity channel in `[0.0, 1.0]`. */
+  readonly alpha: number;
+  /** Blue channel in `[0.0, 1.0]`. */
+  readonly blue: number;
+  /** Green channel in `[0.0, 1.0]`. */
+  readonly green: number;
+  /** Red channel in `[0.0, 1.0]`. */
+  readonly red: number;
+}
+
+/** Color swatch span and RGBA value returned by `textDocument/documentColor`. */
+export interface LspColorInformation {
+  /** Normalized sRGB and alpha channels for the swatch. */
+  readonly color: LspColor;
+  /** Document range replaced by the primary color-picker `textEdit`. */
+  readonly range: LspRange;
+}
+
+/** Replacement candidate returned by `textDocument/colorPresentation`. */
+export interface LspColorPresentation {
+  /** Optional companion edits (e.g., upgrading `.rgb` to `.rgba` when `alpha < 1`). */
+  readonly additionalTextEdits?: readonly LspTextEdit[];
+  /** Human-readable presentation label displayed in the color picker header. */
+  readonly label: string;
+  /** Primary edit replacing the swatch range. */
+  readonly textEdit?: LspTextEdit;
 }
