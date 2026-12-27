@@ -1130,10 +1130,14 @@ async function assertCorpusEntryPhase114c(
       findDecodedSemanticToken(decoded, entry.text, 'pub use ./str & .String;', 'String', 2)
     ).toBeDefined();
   } else if (entry.relLabel === 'stdlib/cx/cli.cx') {
-    const fsLine = findSubstringRange(entry.text, 'use ./fs & .FsError;').start.line;
-    assertNoOperatorSemanticTokensOnLines(decoded, [fsLine]);
+    const fsLine = findSubstringRange(entry.text, 'use ./fs.FsError;').start.line;
+    const strLine = findSubstringRange(entry.text, 'use ./str & .String;').start.line;
+    assertNoOperatorSemanticTokensOnLines(decoded, [fsLine, strLine]);
     expect(
-      findDecodedSemanticToken(decoded, entry.text, 'use ./fs & .FsError;', 'FsError', 2)
+      findDecodedSemanticToken(decoded, entry.text, 'use ./fs.FsError;', 'FsError', 2)
+    ).toBeDefined();
+    expect(
+      findDecodedSemanticToken(decoded, entry.text, 'use ./str & .String;', 'String', 2)
     ).toBeDefined();
   } else if (entry.relLabel === 'stdlib/cx/serde.cx') {
     const serdeHoverMd = await fetchCorpusHoverMarkdown(

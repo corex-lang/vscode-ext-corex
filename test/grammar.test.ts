@@ -2969,5 +2969,24 @@ describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & 
     expect(bracketEnterRx.test('/| [')).toBe(false);
     expect(parenEnterRx.test('call_fn(')).toBe(true);
     expect(parenEnterRx.test('/| (')).toBe(false);
+
+    // Multiline `corex fmt`-wrapped `/,` and `*,` parameter-zone separators scope strictly as `keyword.operator.parameter-zone.corex`:
+    const multilineZoneSnippet = [
+      'pub fn relative_to_in(',
+      '    self,',
+      '    base: Path,',
+      '    /,',
+      '    *,',
+      '    walk_up: bool = false,',
+      '): Path? {',
+      '    _ = base;',
+      '    _ = walk_up;',
+      '    return .None;',
+      '}',
+    ].join('\n');
+    const zoneTokens = tokenizeNonWhitespace(grammar, multilineZoneSnippet);
+    assertStrictCorexScopeInvariants('multiline-parameter-zone-separators', zoneTokens);
+    expect(findToken(zoneTokens, '/').leafScope).toBe('keyword.operator.parameter-zone.corex');
+    expect(findToken(zoneTokens, '*').leafScope).toBe('keyword.operator.parameter-zone.corex');
   });
 });

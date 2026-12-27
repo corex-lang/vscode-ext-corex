@@ -1623,8 +1623,10 @@
         },
         {
           "comment": "Positional-only (/) and keyword-only (*) parameter zone separators",
-          "name": "keyword.operator.parameter-zone.corex",
-          "match": "(?:(?<=\\()|(?<=,))[ \\t]*([/*])[ \\t]*(?=[,\\)])"
+          "match": "(?:^|(?<=\\()|(?<=,))[ \\t]*([/*])[ \\t]*(?=[,\\)]|$)",
+          "captures": {
+            "1": { "name": "keyword.operator.parameter-zone.corex" }
+          }
         },
         { "include": "#parameter-entry" },
         { "include": "#balanced-delimiters" },
