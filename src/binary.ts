@@ -108,7 +108,7 @@ function statHostPath(candidatePath: string): BinaryFileStat | null {
  */
 function stripOuterQuotes(rawValue: string): string {
   const trimmed = rawValue.trim();
-  // oxlint-disable-next-line prefer-named-capture-group -- positional backreference avoids unmangleable group keys under 25 KB bundle budget
+  // oxlint-disable-next-line prefer-named-capture-group -- positional backreference avoids unmangleable group keys under 40 KB bundle budget
   return /^(['"])(.+)\1$/.exec(trimmed)?.[2]?.trim() ?? trimmed;
 }
 

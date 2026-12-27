@@ -274,7 +274,7 @@ function parseContentLength(headerText: string): number {
   for (const rawLine of headerText.split(LINE_SPLIT_RX)) {
     const line = rawLine.trim();
     if (line) {
-      // oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 25 KB bundle budget
+      // oxlint-disable-next-line prefer-named-capture-group -- positional groups avoid unmangleable group keys under 40 KB bundle budget
       const match = /^([^:\s]+)\s*:\s*(.*)$/.exec(line);
       if (!match) {
         return -1;

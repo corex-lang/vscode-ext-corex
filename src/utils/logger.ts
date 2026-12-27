@@ -7,99 +7,22 @@
  * Truncates untrusted error details and trace payloads to bounded sizes using monochrome glyphs.
  */
 
-// oxlint-disable-next-line unicorn/prefer-export-from -- value binding avoids esbuild CJS getter re-export overhead
-import {
-  CodeAction,
-  CodeActionKind,
-  CodeLens,
-  Color,
-  ColorInformation,
-  ColorPresentation,
-  commands,
-  CompletionItem,
-  CompletionList,
-  Diagnostic,
-  DiagnosticRelatedInformation,
-  DocumentHighlight,
-  DocumentSymbol,
-  env,
-  EventEmitter,
-  Hover,
-  InlayHint,
-  languages,
-  Location,
-  MarkdownString,
-  ParameterInformation,
-  Position,
-  Range,
-  Selection,
-  SemanticTokens,
-  SemanticTokensEdit,
-  SemanticTokensEdits,
-  SemanticTokensLegend,
-  SignatureHelp,
-  SignatureInformation,
-  SnippetString,
-  SymbolInformation,
-  TextEdit,
-  ThemeColor,
-  Uri,
-  window,
-  workspace,
-  WorkspaceEdit,
-} from 'vscode';
+import { window } from 'vscode';
 import type { OutputChannel } from 'vscode';
-import { ErrCtor } from '@/binary';
 
 // --------------------------------------- CONSTS ----------------------------------------
 
-/** Shared display title (`'CoreX'`). */
-export const COREX_TITLE = 'CoreX';
+/** Output channel display name in the VS Code panel. */
+const OUTPUT_CHANNEL_NAME = 'CoreX';
 
-/** Shared mangleable alias for `vscode.window`. */
-export const vsWindow = window;
+/** Syntax highlighting language ID for the `CoreX` output channel. */
+const OUTPUT_CHANNEL_LANGUAGE = 'log';
 
-/** Shared mangleable alias for `vscode.workspace`. */
-export const vsWorkspace = workspace;
+/** Maximum UTF-16 code-unit length for formatted error details before `…` truncation. */
+const MAX_DETAIL_LENGTH = 4096;
 
-export {
-  CodeAction,
-  CodeActionKind,
-  CodeLens,
-  Color,
-  ColorInformation,
-  ColorPresentation,
-  commands,
-  CompletionItem,
-  CompletionList,
-  Diagnostic,
-  DiagnosticRelatedInformation,
-  DocumentHighlight,
-  DocumentSymbol,
-  env,
-  EventEmitter,
-  Hover,
-  InlayHint,
-  languages,
-  Location,
-  MarkdownString,
-  ParameterInformation,
-  Position,
-  Range,
-  Selection,
-  SemanticTokens,
-  SemanticTokensEdit,
-  SemanticTokensEdits,
-  SemanticTokensLegend,
-  SignatureHelp,
-  SignatureInformation,
-  SnippetString,
-  SymbolInformation,
-  TextEdit,
-  ThemeColor,
-  Uri,
-  WorkspaceEdit,
-};
+/** Maximum UTF-16 code-unit length for verbose JSON-RPC trace payloads before `…` truncation. */
+const MAX_TRACE_PAYLOAD_LENGTH = 16_384;
 
 // -------------------------------------- INTERNALS --------------------------------------
 
@@ -108,7 +31,8 @@ let outputChannel: OutputChannel | undefined = undefined;
 
 /** Returns the `CoreX` `'log'` output channel, creating it lazily on first access. */
 function ensureChannel(): OutputChannel {
-  return (outputChannel ??= vsWindow.createOutputChannel(COREX_TITLE, 'log'));
+  outputChannel ??= window.createOutputChannel(OUTPUT_CHANNEL_NAME, OUTPUT_CHANNEL_LANGUAGE);
+  return outputChannel;
 }
 
 /**
@@ -119,43 +43,78 @@ function ensureChannel(): OutputChannel {
  * @param detail      Optional caught error or JSON-RPC trace payload.
  * @param maxLength   Maximum UTF-16 code-unit length for `detail`.
  */
-function appendLogLine(glyph: string, message: string, detail?: unknown, maxLength = 4096): void {
-  const errText = (detail instanceof ErrCtor && detail.stack) || `${detail ?? ''}`;
-  ensureChannel().appendLine(
-    `[${new Date().toISOString()}] ${glyph} ${message}${
-      errText && `\n${errText.slice(0, maxLength)}${errText[maxLength] ? '…' : ''}`
-    }`
-  );
+function appendLogLine(
+  glyph: string,
+  message: string,
+  detail?: unknown,
+  maxLength = MAX_DETAIL_LENGTH
+): void {
+  let suffix = '';
+  if (detail !== undefined && detail !== null && detail !== '') {
+    const rawText = detail instanceof Error ? (detail.stack ?? detail.message) : String(detail);
+    if (rawText.length > 0) {
+      suffix = `\n${rawText.length > maxLength ? `${rawText.slice(0, maxLength)}…` : rawText}`;
+    }
+  }
+  ensureChannel().appendLine(`[${new Date().toISOString()}] ${glyph} ${message}${suffix}`);
 }
 
 // ------------------------------------- PUBLIC API --------------------------------------
 
 /** Returns the `CoreX` `'log'` output channel, creating it lazily on first access. */
-export const getOutputChannel = ensureChannel;
+export function getOutputChannel(): OutputChannel {
+  return ensureChannel();
+}
 
 /**
  * Reveals the `CoreX` output channel in the VS Code panel.
  *
  * @param isPreservingFocus   Whether editor focus should remain unchanged (`false` by default).
  */
-export function showOutputChannel(isPreservingFocus?: boolean): void {
+export function showOutputChannel(isPreservingFocus = false): void {
   ensureChannel().show(Boolean(isPreservingFocus));
 }
 
-/** Appends lifecycle (`•`, `⚠`, `✗`) and JSON-RPC 2.0 traffic (`▸`) messages to the `CoreX` output channel. */
-export const [logInfo, logWarn, logError, logTrace] = (
-  [...'•⚠✗▸'] as [string, string, string, string]
-).map(
-  (glyph, idx) => (arg1: string, arg2?: unknown, arg3?: string) =>
-    idx > 2
-      ? appendLogLine(`${glyph} ${arg1[0] === 's' ? '->' : '<-'}`, arg2 as string, arg3, 16_384)
-      : appendLogLine(glyph, arg1, arg2)
-) as [
-  (message: string, error?: unknown) => void,
-  (message: string, error?: unknown) => void,
-  (message: string, error?: unknown) => void,
-  (direction: 'send' | 'receive', summary: string, payload?: string) => void,
-];
+/**
+ * Appends an informational lifecycle message (`•`) to the `CoreX` output channel.
+ *
+ * @param message   Primary informational summary text.
+ * @param error     Optional detail or error payload.
+ */
+export function logInfo(message: string, error?: unknown): void {
+  appendLogLine('•', message, error);
+}
+
+/**
+ * Appends a non-fatal warning message (`⚠`) to the `CoreX` output channel.
+ *
+ * @param message   Primary warning summary text.
+ * @param error     Optional detail or error payload.
+ */
+export function logWarn(message: string, error?: unknown): void {
+  appendLogLine('⚠', message, error);
+}
+
+/**
+ * Appends an error message (`✗`) to the `CoreX` output channel.
+ *
+ * @param message   Primary error summary text.
+ * @param error     Optional caught exception or error detail.
+ */
+export function logError(message: string, error?: unknown): void {
+  appendLogLine('✗', message, error);
+}
+
+/**
+ * Appends a JSON-RPC 2.0 traffic trace entry (`▸`) to the `CoreX` output channel.
+ *
+ * @param direction   Message direction (`'send'` to server or `'receive'` from server).
+ * @param summary     Concise method/id header line.
+ * @param payload     Optional serialized JSON body when `corex.trace.server` is `'verbose'`.
+ */
+export function logTrace(direction: 'send' | 'receive', summary: string, payload?: string): void {
+  appendLogLine(direction === 'send' ? '▸ ->' : '▸ <-', summary, payload, MAX_TRACE_PAYLOAD_LENGTH);
+}
 
 /** Disposes the `CoreX` output channel if it was initialized. */
 export function disposeLogger(): void {

@@ -950,6 +950,9 @@ export const EndOfLine = { CRLF: 2, LF: 1 } as const;
 /** VS Code `StatusBarAlignment` numeric enum constants. */
 export const StatusBarAlignment = { Left: 1, Right: 2 } as const;
 
+/** VS Code `QuickPickItemKind` numeric enum constants. */
+export const QuickPickItemKind = { Default: 0, Separator: -1 } as const;
+
 /** VS Code 0-based `DiagnosticSeverity` numeric enum constants. */
 export const DiagnosticSeverity = { Error: 0, Hint: 3, Information: 2, Warning: 1 } as const;
 
@@ -2244,7 +2247,7 @@ export const languages = {
   registerSignatureHelpProvider(
     _selector: unknown,
     provider: unknown,
-    _metadata?: unknown
+    ..._triggers: unknown[]
   ): MockDisposable {
     return registerProviderInBucket(providerRegistryState.signatureHelp, provider);
   },

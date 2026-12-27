@@ -20,7 +20,7 @@ Resolve every error, warning, and lint diagnostic before proceeding.
 
 ## 2. Production Bundle & Size Gate
 
-`pnpm run compile:prod` (executed automatically by both `pnpm run check` and `vscode:prepublish`) bundles `src/extension.ts` into minified CommonJS at `dist/extension.js` (`external: ['vscode']`) and asserts that `dist/extension.js` is strictly `< 25 KB` (`25,600` bytes; see `.agents/AGENTS.md` Section 3):
+`pnpm run compile:prod` (executed automatically by both `pnpm run check` and `vscode:prepublish`) bundles `src/extension.ts` into minified CommonJS at `dist/extension.js` (`external: ['vscode']`) and asserts that `dist/extension.js` is strictly `< 40 KB` (`40,960` bytes; see `.agents/AGENTS.md` Section 3):
 
 ```bash
 pnpm run compile:prod

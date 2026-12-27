@@ -2373,6 +2373,238 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     ]);
   });
 
+  it('applies publishDiagnostics for unopened workspace .cx files (with and without version) while ignoring stale open-document versions', async () => {
+    const mockDir = await mkdtemp(path.join(tmpdir(), 'corex-unopened-diag-'));
+    createdTempDirs.push(mockDir);
+
+    const openFilePath = path.join(mockDir, 'open_mod.cx');
+    const unopenedVersionedUri = Uri.file(path.join(mockDir, 'unopened_versioned.cx'));
+    const unopenedUnversionedUri = Uri.file(path.join(mockDir, 'unopened_unversioned.cx'));
+
+    const diagServerScript = [
+      'let buf = Buffer.alloc(0);',
+      `const unopenedVerUri = ${JSON.stringify(unopenedVersionedUri.toString())};`,
+      `const unopenedNoVerUri = ${JSON.stringify(unopenedUnversionedUri.toString())};`,
+      'function send(msg) {',
+      '  const body = JSON.stringify(msg);',
+      String.raw`  process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\r\n\r\n" + body);`,
+      '}',
+      'const zeroSpan = { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } };',
+      'process.stdin.on("data", (chunk) => {',
+      '  buf = Buffer.concat([buf, chunk]);',
+      '  while (true) {',
+      String.raw`    const sep = buf.indexOf("\r\n\r\n");`,
+      '    if (sep < 0) break;',
+      String.raw`    const match = /content-length:\s*(\d+)/i.exec(buf.subarray(0, sep).toString("utf8"));`,
+      '    if (!match) break;',
+      '    const len = Number(match[1]);',
+      '    if (buf.length < sep + 4 + len) break;',
+      '    const msg = JSON.parse(buf.subarray(sep + 4, sep + 4 + len).toString("utf8"));',
+      '    buf = buf.subarray(sep + 4 + len);',
+      '    if (msg.method === "initialize") {',
+      '      send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: {} } });',
+      '    } else if (msg.method === "textDocument/didOpen") {',
+      '      const openUri = msg.params.textDocument.uri;',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        method: "textDocument/publishDiagnostics",',
+      '        params: {',
+      '          uri: unopenedVerUri,',
+      '          version: 1,',
+      '          diagnostics: [{ code: "E0301", message: "Unopened versioned error", range: zeroSpan, severity: 1 }],',
+      '        },',
+      '      });',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        method: "textDocument/publishDiagnostics",',
+      '        params: {',
+      '          uri: unopenedNoVerUri,',
+      '          diagnostics: [{ code: "W0402/unused-binding", message: "Unopened unversioned warning", range: zeroSpan, severity: 2 }],',
+      '        },',
+      '      });',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        method: "textDocument/publishDiagnostics",',
+      '        params: {',
+      '          uri: openUri,',
+      '          version: 3,',
+      '          diagnostics: [{ code: "E0100", message: "Current v3 error", range: zeroSpan, severity: 1 }],',
+      '        },',
+      '      });',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        method: "textDocument/publishDiagnostics",',
+      '        params: {',
+      '          uri: openUri,',
+      '          version: 2,',
+      '          diagnostics: [],',
+      '        },',
+      '      });',
+      '    } else if (msg.method === "shutdown") {',
+      '      send({ jsonrpc: "2.0", id: msg.id, result: null });',
+      '    } else if (msg.method === "exit") {',
+      '      process.exit(0);',
+      '    }',
+      '  }',
+      '});',
+    ].join('\n');
+    await writeFile(path.join(mockDir, 'lsp'), diagServerScript, 'utf8');
+
+    const openDoc = openMockDocument({ fsPath: openFilePath, text: INVALID_MAIN_CX, version: 3 });
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([mockDir]);
+    setWorkspaceConfig({ executablePath: process.execPath, 'lsp.enable': true });
+
+    activate(createMockExtensionContext());
+    await waitUntil(() => {
+      const [collection] = getMockState().collections;
+      return (
+        (collection?.get(unopenedVersionedUri)?.length ?? 0) === 1 &&
+        (collection?.get(unopenedUnversionedUri)?.length ?? 0) === 1 &&
+        (collection?.get(openDoc.uri)?.length ?? 0) === 1
+      );
+    }, 'publishDiagnostics applied to unopened files and v3 open file');
+
+    await sleep(40);
+    const [collection] = getMockState().collections;
+    expect(collection?.get(unopenedVersionedUri)?.[0]).toMatchObject({
+      code: 'E0301',
+      message: 'Unopened versioned error',
+      severity: DiagnosticSeverity.Error,
+    });
+    expect(collection?.get(unopenedUnversionedUri)?.[0]).toMatchObject({
+      code: 'W0402/unused-binding',
+      message: 'Unopened unversioned warning',
+      severity: DiagnosticSeverity.Warning,
+    });
+    expect(collection?.get(openDoc.uri)?.[0]).toMatchObject({
+      code: 'E0100',
+      message: 'Current v3 error',
+      severity: DiagnosticSeverity.Error,
+    });
+  });
+
+  it('clamps out-of-range and NaN DocumentColorProvider RGBA channels into [0, 1] and forwards colorPresentation edits', async () => {
+    const mockDir = await mkdtemp(path.join(tmpdir(), 'corex-color-clamp-'));
+    createdTempDirs.push(mockDir);
+    const clampServerScript = [
+      'let buf = Buffer.alloc(0);',
+      'function send(msg) {',
+      '  const body = JSON.stringify(msg);',
+      String.raw`  process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\r\n\r\n" + body);`,
+      '}',
+      'process.stdin.on("data", (chunk) => {',
+      '  buf = Buffer.concat([buf, chunk]);',
+      '  while (true) {',
+      String.raw`    const sep = buf.indexOf("\r\n\r\n");`,
+      '    if (sep < 0) break;',
+      String.raw`    const match = /content-length:\s*(\d+)/i.exec(buf.subarray(0, sep).toString("utf8"));`,
+      '    if (!match) break;',
+      '    const len = Number(match[1]);',
+      '    if (buf.length < sep + 4 + len) break;',
+      '    const msg = JSON.parse(buf.subarray(sep + 4, sep + 4 + len).toString("utf8"));',
+      '    buf = buf.subarray(sep + 4 + len);',
+      '    if (msg.method === "initialize") {',
+      '      send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { colorProvider: true } } });',
+      '    } else if (msg.method === "textDocument/documentColor") {',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        id: msg.id,',
+      '        result: [',
+      '          {',
+      '            color: { red: -0.5, green: 1.75, blue: "NaN", alpha: 0 },',
+      '            range: { start: { line: 0, character: 10 }, end: { line: 0, character: 18 } },',
+      '          },',
+      '          {',
+      '            color: { red: null, green: 0.25, blue: -99 },',
+      '            range: { start: { line: 1, character: 10 }, end: { line: 1, character: 22 } },',
+      '          },',
+      '          {',
+      '            color: { red: 2, green: 0.5, blue: 0.125, alpha: 3.5 },',
+      '            range: { start: { line: 2, character: 10 }, end: { line: 2, character: 26 } },',
+      '          },',
+      '        ],',
+      '      });',
+      '    } else if (msg.method === "textDocument/colorPresentation") {',
+      '      const col = msg.params.color;',
+      '      const rng = msg.params.range;',
+      '      const summary = [col.red, col.green, col.blue, col.alpha].join(",");',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        id: msg.id,',
+      '        result: [',
+      '          {',
+      '            label: "rgba(" + summary + ")",',
+      '            textEdit: { newText: summary, range: rng },',
+      '            additionalTextEdits: [',
+      '              {',
+      '                newText: "rgba(",',
+      '                range: { start: { line: 1, character: 6 }, end: { line: 1, character: 10 } },',
+      '              },',
+      '            ],',
+      '          },',
+      '          {',
+      '            label: \'hex("#0000FF80")\',',
+      '            textEdit: { newText: \'"#0000FF80"\', range: rng },',
+      '          },',
+      '        ],',
+      '      });',
+      '    } else if (msg.method === "shutdown") {',
+      '      send({ jsonrpc: "2.0", id: msg.id, result: null });',
+      '    } else if (msg.method === "exit") {',
+      '      process.exit(0);',
+      '    }',
+      '  }',
+      '});',
+    ].join('\n');
+    await writeFile(path.join(mockDir, 'lsp'), clampServerScript, 'utf8');
+
+    const colorDoc = openMockDocument({
+      fsPath: path.join(mockDir, 'clamp.cx'),
+      text: [
+        'const A = "#00FF0000";',
+        'const B = rgb(0_u8, 64_u8, 0_u8);',
+        'const C = rgba(255_u8, 128_u8, 32_u8, 255_u8);',
+      ].join('\n'),
+    });
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([mockDir]);
+    setWorkspaceConfig({ executablePath: process.execPath, 'lsp.enable': true });
+
+    activate(createMockExtensionContext());
+    await waitUntil(
+      () => getMockState().statusBarItems[0]?.text === '$(check-all) CoreX',
+      'mock clamp colorProvider LSP ready'
+    );
+
+    const colorProvider = getMockState().providers.color[0] as ColorProviderHandle;
+    const { token } = createMockCancelToken();
+
+    const clampedSwatches = await colorProvider.provideDocumentColors(colorDoc, token);
+    expect(clampedSwatches).toEqual([
+      { color: new Color(0, 1, 0, 0), range: new Range(0, 10, 0, 18) },
+      { color: new Color(0, 0.25, 0, 1), range: new Range(1, 10, 1, 22) },
+      { color: new Color(1, 0.5, 0.125, 1), range: new Range(2, 10, 2, 26) },
+    ]);
+
+    const targetRange = new Range(1, 10, 1, 22);
+    const presentations = await colorProvider.provideColorPresentations(
+      new Color(Number.NaN, -0.4, 1.8, Number.NaN),
+      { document: colorDoc, range: targetRange },
+      token
+    );
+    expect(presentations).toEqual([
+      {
+        additionalTextEdits: [{ newText: 'rgba(', range: new Range(1, 6, 1, 10) }],
+        label: 'rgba(0,0,1,1)',
+        textEdit: { newText: '0,0,1,1', range: targetRange },
+      },
+      { label: 'hex("#0000FF80")', textEdit: { newText: '"#0000FF80"', range: targetRange } },
+    ]);
+  });
+
   it('serves concurrent documentSymbol, semanticTokens, hover, definition, and prepareRename across dense stdlib/cx tabs', async () => {
     const openedStdlibDocs: MockTextDocument[] = [];
     for (const fileName of ['col.cx', 'str.cx', 'mem.cx', 'math.cx']) {

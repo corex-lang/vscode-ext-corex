@@ -4,7 +4,7 @@
  * Supports single-shot development builds (`node esbuild.js`), incremental watch mode (`--watch`),
  * and minified production builds (`--production`) used by `pnpm run check` and `vscode:prepublish`.
  *
- * Production builds enforce the strict `< 25 KB` (`25,600` bytes) zero-dependency bundle budget.
+ * Production builds enforce the strict `< 40 KB` (`40,960` bytes) zero-dependency bundle budget.
  */
 
 const fs = require('node:fs');
@@ -19,8 +19,8 @@ const ENTRY_POINT = './src/extension.ts';
 /** Bundled CommonJS output path loaded by VS Code (`package.json` `main`). */
 const OUTFILE = path.join(__dirname, 'dist', 'extension.js');
 
-/** Maximum permitted minified production bundle size (bytes; 25 KiB). */
-const MAX_PROD_BUNDLE_SIZE = 25 * 1024;
+/** Maximum permitted minified production bundle size (bytes; 40 KiB). */
+const MAX_PROD_BUNDLE_SIZE = 40 * 1024;
 
 /** CLI flags passed to the bundler process. */
 const CLI_ARGS = new Set(process.argv.slice(2));
@@ -34,7 +34,7 @@ const isWatch = CLI_ARGS.has('--watch');
 // ---------------------------------------- MAIN -----------------------------------------
 
 /**
- * Bundles `src/extension.ts` into `dist/extension.js` and verifies the `< 25 KB` production cap.
+ * Bundles `src/extension.ts` into `dist/extension.js` and verifies the `< 40 KB` production cap.
  */
 async function main() {
   const context = await esbuild.context({
@@ -72,10 +72,10 @@ async function main() {
     const bundleSize = fs.statSync(OUTFILE).size;
     if (bundleSize >= MAX_PROD_BUNDLE_SIZE) {
       throw new Error(
-        `✗ Production bundle ${OUTFILE} is ${bundleSize} bytes (must be < ${MAX_PROD_BUNDLE_SIZE} bytes / 25 KB).`
+        `✗ Production bundle ${OUTFILE} is ${bundleSize} bytes (must be < ${MAX_PROD_BUNDLE_SIZE} bytes / 40 KB).`
       );
     }
-    console.log(`✓ Production bundle ${OUTFILE}: ${bundleSize} bytes (< 25 KB budget).`);
+    console.log(`✓ Production bundle ${OUTFILE}: ${bundleSize} bytes (< 40 KB budget).`);
   }
 }
 

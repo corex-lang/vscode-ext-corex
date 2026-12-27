@@ -7,6 +7,7 @@
  * Caches the resolved snapshot until explicitly invalidated on `onDidChangeConfiguration`.
  */
 
+import { workspace } from 'vscode';
 import { COREX_ID, splitCsv } from '@/binary';
 // oxlint-disable-next-line no-duplicate-imports -- separate re-export keeps COREX_CONFIG_SECTION tree-shakable
 export { COREX_ID as COREX_CONFIG_SECTION } from '@/binary';
@@ -17,7 +18,6 @@ import type {
   RawExtensionConfigInput,
   TraceServerMode,
 } from '@/types';
-import { vsWorkspace } from '@/utils/logger';
 
 // ---------------------------------------- TYPES ----------------------------------------
 
@@ -125,7 +125,7 @@ export function invalidateConfigCache(): void {
 
 /** Returns the `corex` workspace configuration view from `vscode.workspace`. */
 export function getCorexWorkspaceConfig() {
-  return vsWorkspace.getConfiguration(COREX_ID);
+  return workspace.getConfiguration(COREX_ID);
 }
 
 /** Reads, validates, and caches all `corex.*` workspace settings as a compact tuple. */

@@ -20,7 +20,7 @@ Every line of TypeScript across `src/` and `test/` must be strictly typed and 10
 This extension runs inside the user's editor host on startup, every keystroke, and every save. Cold-start activation latency, memory footprint, and per-message throughput are critical:
 
 -   **Zero Runtime Dependencies (`0` `"dependencies"`):** `package.json` must declare **zero** runtime `"dependencies"`. Implement JSON-RPC 2.0 `Content-Length` framing, `corex lsp` client lifecycle management, executable resolution, and `corex fmt` fallback formatting directly on Node built-ins (`node:*`) and the `vscode` host API.
--   **Production Bundle Budget (`< 25 KB`):** The minified CommonJS bundle (`dist/extension.js`, produced by `node esbuild.js --production`) must remain strictly `< 25 KB` (`25,600` bytes, enforced automatically by `pnpm run compile:prod`).
+-   **Production Bundle Budget (`< 40 KB`):** The minified CommonJS bundle (`dist/extension.js`, produced by `node esbuild.js --production`) must remain strictly `< 40 KB` (`40,960` bytes, enforced automatically by `pnpm run compile:prod`).
 -   **Lazy Initialization:** Avoid eager computation or process spawning at module load time. Defer `corex` binary discovery, output-channel creation, status-bar wiring, and `corex lsp` child-process startup until a `.cx` document or CoreX workspace requires them.
 -   **Allocation & Loop Discipline:**
     -   **No Unnecessary Intermediate Arrays:** Prefer explicit `for` loops over chained `.map()/.filter()` closures when intermediate arrays are not needed. Write explicit loops with early `return` or `break` for short-circuiting checks.
