@@ -3,7 +3,7 @@
  *
  * Loads live `vscode-oniguruma` (`onig.wasm`) and `vscode-textmate` grammars for `source.corex`
  * and `markdown.corex.codeblock`, verifying all 3 scope invariants across `../corex/core/` modules,
- * `../corex/docs/COMPARISONS.md` showcases, and the complete `DR-22`–`DR-33` (`Phase 11.4c`) taxonomy.
+ * `../corex/docs/COMPARISONS.md` showcases, and the complete `DR-22`–`DR-33` / `STD-01`–`STD-09` (`Phase 11.4f`) taxonomy.
  *
  * Enforces non-backtracking `O(n)` execution across `4,000`- and `50,000`-character adversarial inputs.
  */
@@ -472,9 +472,9 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
     }
   }, 30_000);
 
-  it('enforces all 3 strict scope invariants across all >= 39 real ../corex/stdlib/cx/**/*.cx modules (including STD-03 and STD-04)', async () => {
+  it('enforces all 3 strict scope invariants across all >= 44 real ../corex/stdlib/cx/**/*.cx modules (including STD-03, STD-04, STD-08, and STD-09)', async () => {
     const cxFilePaths = await collectCxFiles(path.resolve(COREX_ROOT, 'stdlib', 'cx'));
-    expect(cxFilePaths.length).toBeGreaterThanOrEqual(39);
+    expect(cxFilePaths.length).toBeGreaterThanOrEqual(44);
 
     const fileBasenames = new Set<string>();
     const grammar = getCorexGrammar();
@@ -486,25 +486,32 @@ describe('Corpus scope invariants – ../corex/{core,stdlib/cx}/**/*.cx and ../c
       );
     }
     for (const requiredModule of [
+      'ansi.cx',
       'async.cx',
       'bench.cx',
       'cli.cx',
+      'color.cx',
       'crypto.cx',
+      'diff.cx',
+      'encoding.cx',
+      'fs.cx',
       'http.cx',
       'net.cx',
+      'path.cx',
       'serde.cx',
       'sync.cx',
       'test.cx',
+      'uri.cx',
     ]) {
       expect(fileBasenames.has(requiredModule)).toBe(true);
     }
   }, 90_000);
 
-  it('enforces all 3 strict scope invariants across all >= 10 fenced cx showcases in COMPARISONS.md', async () => {
+  it('enforces all 3 strict scope invariants across all >= 17 fenced cx showcases in COMPARISONS.md', async () => {
     const showcases = extractCxShowcases(
       await readFile(path.resolve(COREX_ROOT, 'docs', 'COMPARISONS.md'), 'utf8')
     );
-    expect(showcases.length).toBeGreaterThanOrEqual(10);
+    expect(showcases.length).toBeGreaterThanOrEqual(17);
 
     const grammar = getCorexGrammar();
     for (let i = 0; i < showcases.length; i += 1) {
@@ -2988,5 +2995,68 @@ describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & 
     assertStrictCorexScopeInvariants('multiline-parameter-zone-separators', zoneTokens);
     expect(findToken(zoneTokens, '/').leafScope).toBe('keyword.operator.parameter-zone.corex');
     expect(findToken(zoneTokens, '*').leafScope).toBe('keyword.operator.parameter-zone.corex');
+  });
+});
+
+// ----- Phase 11.4f STD-09 Path, Slash Seam & PURE Imports -----
+
+describe('Phase 11.4f STD-09 – @constructor Path, / & /= path-join seam, and cx/{diff,encoding,path,uri} imports', () => {
+  it('scopes @constructor pub fn Path declarations, bare/qualified/interpolated Path(...) / & /= joins, and grouped use cx/{diff,encoding,path,uri}', () => {
+    const std09Snippet = [
+      'use cx/{diff,encoding,path,uri};',
+      '',
+      '@constructor @no_alloc @no_panic @must_use',
+      'pub fn Path(raw: str, /): Path => Path { bytes: raw.as_bytes() };',
+      '',
+      'pub fn build_std09_paths(): PathBuf {',
+      '    let chained: PathBuf = Path("src") / "mir" / "sast.cx";',
+      '    let mod_view: Path = path.Path("stdlib");',
+      '    let root_view: Path = cx.path.Path("core");',
+      '    let interp = f"{Path("pkg") / "mod.cx"}";',
+      '    var acc: PathBuf = mod_view / root_view;',
+      '    acc /= "lib.cx";',
+      '    _ = chained;',
+      '    _ = interp;',
+      '    return acc;',
+      '}',
+    ].join('\n');
+
+    const tokens = tokenizeNonWhitespace(getCorexGrammar(), std09Snippet);
+    assertStrictCorexScopeInvariants('phase114f-std09-path-slash-seam', tokens);
+
+    // [1] `use cx/{diff,encoding,path,uri};`:
+    expect(findToken(tokens, 'use', 0).leafScope).toBe('keyword.control.import.corex');
+    expect(findToken(tokens, 'cx', 0).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, '/', 0).leafScope).toBe('punctuation.separator.path.module.corex');
+    for (const modName of ['diff', 'encoding', 'uri']) {
+      expect(findToken(tokens, modName, 0).leafScope).toBe('entity.name.namespace.corex');
+    }
+    expect(findToken(tokens, 'path', 0).leafScope).toBe('entity.name.namespace.corex');
+
+    // [2] `@constructor pub fn Path(raw: str, /): Path`:
+    expect(findToken(tokens, 'constructor', 0).leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'Path', 0).leafScope).toBe('entity.name.function.corex');
+    expect(findToken(tokens, '/', 1).leafScope).toBe('keyword.operator.parameter-zone.corex');
+    expect(findToken(tokens, 'Path', 1).leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, 'Path', 2).leafScope).toBe('entity.name.type.corex');
+
+    // [3] `Path("src") / "mir" / "sast.cx"`, `path.Path("stdlib")`, `cx.path.Path("core")`, and `f"{Path("pkg") / "mod.cx"}"`:
+    expect(findToken(tokens, 'Path', 3).leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, '/', 2).leafScope).toBe('keyword.operator.arithmetic.corex');
+    expect(findToken(tokens, '/', 3).leafScope).toBe('keyword.operator.arithmetic.corex');
+
+    expect(findToken(tokens, 'path', 1).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'Path', 5).leafScope).toBe('entity.name.type.corex');
+
+    expect(findToken(tokens, 'cx', 1).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'path', 2).leafScope).toBe('entity.name.namespace.corex');
+    expect(findToken(tokens, 'Path', 7).leafScope).toBe('entity.name.type.corex');
+
+    expect(findToken(tokens, 'Path', 8).leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, '/', 4).leafScope).toBe('keyword.operator.arithmetic.corex');
+    expect(findToken(tokens, '/', 5).leafScope).toBe('keyword.operator.arithmetic.corex');
+
+    // [4] `acc /= "lib.cx"`:
+    expect(findToken(tokens, '/=', 0).leafScope).toBe('keyword.operator.assignment.compound.corex');
   });
 });

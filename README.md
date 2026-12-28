@@ -45,7 +45,7 @@ Syntax highlighting is active immediately. For live diagnostics, IntelliSense, n
 | **Markdown Code Blocks** | Highlights fenced ```` ```cx ```` and ```` ```corex ```` code blocks inside Markdown files, previews, and hover documentation. |
 | **Live Diagnostics** | Instant type, borrow, ownership, bounds, and `@no_alloc` / `@no_panic` / `@max_stack` contract feedback with one-click quick fixes. |
 | **IntelliSense & Navigation** | Auto-completion, signature help, go-to-definition, find-references, symbol search, safe cross-file rename, and rich hover cards. |
-| **Inlay Hints** | Inline hints for inferred variable types, `\|>` pipeline stages, parameter names, and ownership modes. |
+| **Inlay Hints** | Inline hints for inferred variable types, parameter names, and ownership modes. |
 | **Semantic Highlighting** | Fine-grained semantic tokens with CoreX-specific modifiers (`mutable`, `consumedMove`, `unsafe`, `attribute`, `linearResource`) for theme customization. |
 | **Code Formatting** | Lossless document and selection formatting powered by `corex fmt`, ready for format-on-save. |
 
@@ -87,8 +87,13 @@ Open the Command Palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>
 
 | Command | ID | Description |
 | :------ | :- | :---------- |
+| **CoreX: Fix All Safe Issues** | `corex.fixAll` | Applies all safe `corex check` quick-fixes across the active `.cx` document. |
 | **CoreX: Restart Language Server** | `corex.restartServer` | Restarts the active `corex lsp` server and reloads configuration. |
+| **CoreX: Stop Language Server** | `corex.stopServer` | Stops the active `corex lsp` server process. |
 | **CoreX: Show Output Channel** | `corex.showOutputChannel` | Opens the **CoreX** Output panel with server status and diagnostic logs. |
+| **CoreX: Show Status Bar Menu** | `corex.showStatusMenu` | Opens the CoreX status-bar quick-action menu. |
+| **CoreX: Toggle Formatter** | `corex.toggleFormat` | Toggles `corex.format.enable` document and selection formatting. |
+| **CoreX: Toggle Inlay Hints** | `corex.toggleInlayHints` | Toggles `corex.inlayHints.enable` inline type and parameter hints. |
 
 <br>
 

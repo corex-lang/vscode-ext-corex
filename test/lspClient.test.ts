@@ -1193,6 +1193,232 @@ function assertPrimaryQuickFix(
   expect(matched.edit?.get(docUri)[0]?.newText).toBe(expectedText);
 }
 
+/**
+ * Collects completion label strings returned by `completionProvider` at `(lineIdx, charIdx)`.
+ *
+ * @param mainDoc              Target mock document.
+ * @param completionProvider   Registered completion provider handle.
+ * @param lineIdx              Zero-based cursor line.
+ * @param charIdx              Zero-based cursor column.
+ * @param token                Mock cancellation token.
+ */
+async function collectCompletionLabelsAt(
+  mainDoc: MockTextDocument,
+  completionProvider: CompletionProviderHandle,
+  lineIdx: number,
+  charIdx: number,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<ReadonlySet<string>> {
+  const list = await completionProvider.provideCompletionItems(
+    mainDoc,
+    new Position(lineIdx, charIdx),
+    token
+  );
+  const labels = new Set<string>();
+  const items = list ? list.items : [];
+  for (const item of items) {
+    labels.add(item.label);
+  }
+  return labels;
+}
+
+/**
+ * Verifies `SEM_TOK_STRUCT` (`2`) on `@constructor Path` call sites and `/` & `/=` hover + go-to-definition.
+ */
+async function assertPhase114fSemTokensHoverAndDef(
+  mainDoc: MockTextDocument,
+  std09Source: string,
+  semProvider: SemanticTokensProviderHandle,
+  hoverProvider: HoverProviderHandle,
+  defProvider: DefinitionProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const semFull = await semProvider.provideDocumentSemanticTokens(mainDoc, token);
+  expect(semFull).not.toBeNull();
+  const decodedSem = decodeSemanticTokens(semFull ? semFull.data : new Uint32Array());
+  for (const anchor of [
+    'Path("src")',
+    'path.Path("stdlib")',
+    'cx.path.Path("core")',
+    'Path("pkg")',
+  ]) {
+    expect(
+      findDecodedSemanticToken(decodedSem, std09Source, anchor, 'Path', 2),
+      `Expected SEM_TOK_STRUCT (2) on Path at ${anchor}`
+    ).toBeDefined();
+  }
+
+  const firstSlashRange = findSubstringRange(std09Source, 'Path("src") / "mir"');
+  const firstSlashPos = new Position(
+    firstSlashRange.start.line,
+    firstSlashRange.start.character + 'Path("src") '.length
+  );
+  const secondSlashPos = findSubstringRange(std09Source, '/ "sast.cx"').start;
+  const slashEqRange = findSubstringRange(std09Source, 'acc /= "lib.cx"');
+  const slashEqPos = new Position(
+    slashEqRange.start.line,
+    slashEqRange.start.character + 'acc '.length
+  );
+
+  const [joinHover, joinOwnedHover, pushHover, joinDef, joinOwnedDef, pushDef] = await Promise.all([
+    hoverProvider.provideHover(mainDoc, firstSlashPos, token),
+    hoverProvider.provideHover(mainDoc, secondSlashPos, token),
+    hoverProvider.provideHover(mainDoc, slashEqPos, token),
+    defProvider.provideDefinition(mainDoc, firstSlashPos, token),
+    defProvider.provideDefinition(mainDoc, secondSlashPos, token),
+    defProvider.provideDefinition(mainDoc, slashEqPos, token),
+  ]);
+
+  expect((joinHover?.contents as MockMarkdownString | undefined)?.value || '').toContain('fn join');
+  expect((joinOwnedHover?.contents as MockMarkdownString | undefined)?.value || '').toContain(
+    'fn join_owned'
+  );
+  expect((pushHover?.contents as MockMarkdownString | undefined)?.value || '').toContain('fn push');
+  for (const rawDef of [joinDef, joinOwnedDef, pushDef]) {
+    const defList = rawDef as readonly MockLocation[] | null;
+    expect(defList?.[0]?.uri.toString() || '').toContain('stdlib/cx/path.cx');
+  }
+}
+
+/**
+ * Verifies cross-file `Path.` / `Path("src").` completions and `E0405` `"src" / "main.cx"` quick-fix `CodeAction`.
+ */
+async function assertPhase114fCompletionsAndQuickFix(
+  mainDoc: MockTextDocument,
+  std09Source: string,
+  completionProvider: CompletionProviderHandle,
+  codeActionsProvider: CodeActionsProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const staticCompText = [
+    std09Source,
+    'pub fn probe_static_comp() {',
+    '    let res = Path.',
+    '}',
+    '',
+  ].join('\n');
+  changeMockDocument(mainDoc, staticCompText);
+  const staticLabels = await collectCompletionLabelsAt(
+    mainDoc,
+    completionProvider,
+    staticCompText.split('\n').indexOf('    let res = Path.'),
+    '    let res = Path.'.length,
+    token
+  );
+  expect(staticLabels.has('cwd')).toBe(true);
+  expect(staticLabels.has('from_file_uri')).toBe(true);
+  expect(staticLabels.has('Path')).toBe(false);
+
+  const instCompText = [
+    std09Source,
+    'pub fn probe_inst_comp() {',
+    '    let res = Path("src").',
+    '}',
+    '',
+  ].join('\n');
+  changeMockDocument(mainDoc, instCompText);
+  const instLabels = await collectCompletionLabelsAt(
+    mainDoc,
+    completionProvider,
+    instCompText.split('\n').indexOf('    let res = Path("src").'),
+    '    let res = Path("src").'.length,
+    token
+  );
+  expect(instLabels.has('join_beneath')).toBe(true);
+  expect(instLabels.has('read_text')).toBe(true);
+
+  const e0405Source = [
+    '/# Phase 11.4f (`STD-09`) `E0405` Quick-Fix Probe',
+    '',
+    'use cx/path.Path;',
+    '',
+    '/| Triggers `E0405` on `"src" / "main.cx"`.',
+    'pub fn bad_raw_str_slash(): usize {',
+    '    let joined = "src" / "main.cx";',
+    '    return joined.len();',
+    '}',
+    '',
+  ].join('\n');
+  changeMockDocument(mainDoc, e0405Source);
+  await waitUntil(
+    () => findMockDiagByCode(readMainMockDiagnostics(mainDoc), 'E0405') !== undefined,
+    'E0405 diagnostic on "src" / "main.cx"'
+  );
+
+  const e0405Actions = await codeActionsProvider.provideCodeActions(
+    mainDoc,
+    new Range(0, 0, 9, 0),
+    { diagnostics: readMainMockDiagnostics(mainDoc) },
+    token
+  );
+  const actionsList = e0405Actions || [];
+  let hasPathWrapQuickFix = false;
+  for (const action of actionsList) {
+    const edits = action.edit ? action.edit.get(mainDoc.uri) : [];
+    for (const textEdit of edits) {
+      if (textEdit.newText.includes('Path("src")')) {
+        expect(action.isPreferred).toBe(true);
+        hasPathWrapQuickFix = true;
+      }
+    }
+  }
+  expect(hasPathWrapQuickFix).toBe(true);
+}
+
+/**
+ * Verifies zero diagnostics on real `stdlib/cx/{path,diff,encoding,uri}.cx` via a live `--internal-core` LSP session.
+ */
+async function assertPhase114fStdlibCorpusClean(): Promise<void> {
+  const std09RelPaths = [
+    ['stdlib', 'cx', 'path.cx'],
+    ['stdlib', 'cx', 'diff.cx'],
+    ['stdlib', 'cx', 'encoding.cx'],
+    ['stdlib', 'cx', 'uri.cx'],
+  ] as const;
+  const std09Files = await Promise.all(
+    std09RelPaths.map(async (segments) => {
+      const filePath = path.resolve(COREX_ROOT, ...segments);
+      const text = await readFile(filePath, 'utf8');
+      return { relLabel: segments.join('/'), text, uri: Uri.file(filePath).toString() };
+    })
+  );
+
+  const protocolErrors: string[] = [];
+  const corpusSession = await startLspClient({
+    binaryPath: getLiveBinaryPath(),
+    cwd: COREX_ROOT,
+    isInternalCore: true,
+    onProtocolError: (summary) => {
+      protocolErrors.push(summary);
+    },
+    workspaceFolders: [{ name: 'corex', uri: Uri.file(COREX_ROOT).toString() }],
+  });
+  spawnedClients.push(corpusSession);
+
+  for (const entry of std09Files) {
+    notifyTextDocument(corpusSession, 'didOpen', entry.uri, {
+      languageId: 'corex',
+      text: entry.text,
+      version: 1,
+    });
+  }
+  for (const entry of std09Files) {
+    const report = await requestTextDocument(
+      corpusSession,
+      'diagnostic',
+      entry.uri,
+      {},
+      isDiagnosticReport
+    );
+    expect(report?.kind, `${entry.relLabel} diagnostic kind`).toBe('full');
+    if (report?.kind === 'full') {
+      expect(report.items, `${entry.relLabel} expected 0 diagnostics`).toEqual([]);
+    }
+  }
+  expect(protocolErrors).toEqual([]);
+  await stopLspClient(corpusSession);
+}
+
 // ---------------------------------------- MAIN -----------------------------------------
 
 afterEach(async () => {
@@ -4561,5 +4787,84 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
 
     expect(protocolErrors).toEqual([]);
     await stopLspClient(session);
+  }, 60_000);
+
+  it('verifies live Stage-0 Phase 11.4f STD-09 @constructor Path SEM_TOK_STRUCT, / & /= hover and definition, cross-file Path completions, E0405 quick-fix CodeAction, and zero diagnostics on stdlib/cx/{path,diff,encoding,uri}.cx', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const mainPath = path.join(workspaceDir, 'src', 'main.cx');
+    const std09Source = [
+      '/# Phase 11.4f (`STD-09`) Live LSP Verification Probe',
+      '',
+      'use cx/fs;',
+      'use cx/path & .{Path, PathBuf};',
+      'use cx/uri;',
+      '',
+      '/| Exercises `@constructor Path`, sealed `/` & `/=`, and cross-file `Path` methods.',
+      'pub fn inspect_std09(): usize {',
+      '    let chained: PathBuf = Path("src") / "mir" / "sast.cx";',
+      '    let mod_view: Path = path.Path("stdlib");',
+      '    let root_view: Path = cx.path.Path("core");',
+      '    var acc: PathBuf = mod_view / root_view;',
+      '    acc /= "lib.cx";',
+      '    let interp = f"{Path("pkg") / "mod.cx"}";',
+      '    let exists_flag = fs.Path("src").exists();',
+      '    let parsed_uri = uri.Uri.parse("file:///a");',
+      '    _ = exists_flag;',
+      '    _ = parsed_uri.ok();',
+      '    return chained.len() + acc.len() + interp.len();',
+      '}',
+      '',
+    ].join('\n');
+
+    await writeFile(mainPath, std09Source, 'utf8');
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([workspaceDir]);
+    setWorkspaceConfig({
+      executablePath: getLiveBinaryPath(),
+      'lsp.enable': true,
+      'trace.server': 'verbose',
+    });
+
+    const mainDoc = openMockDocument({ fsPath: mainPath, text: std09Source });
+    activate(createMockExtensionContext());
+    await waitUntil(() => {
+      const state = getMockState();
+      return (
+        state.statusBarItems[0]?.text === '$(check-all) CoreX' &&
+        (state.collections[0]?.get(mainDoc.uri)?.length ?? -1) === 0
+      );
+    }, 'live Phase 11.4f STD-09 workspace ready with 0 diagnostics');
+
+    const mockState = getMockState();
+    const { token } = createMockCancelToken();
+    const semProvider = mockState.providers
+      .documentSemanticTokens[0] as SemanticTokensProviderHandle;
+    const hoverProvider = mockState.providers.hover[0] as HoverProviderHandle;
+    const defProvider = mockState.providers.definition[0] as DefinitionProviderHandle;
+    const completionProvider = mockState.providers.completion[0] as CompletionProviderHandle;
+    const codeActionsProvider = mockState.providers.codeActions[0] as CodeActionsProviderHandle;
+
+    await assertPhase114fSemTokensHoverAndDef(
+      mainDoc,
+      std09Source,
+      semProvider,
+      hoverProvider,
+      defProvider,
+      token
+    );
+    await assertPhase114fCompletionsAndQuickFix(
+      mainDoc,
+      std09Source,
+      completionProvider,
+      codeActionsProvider,
+      token
+    );
+
+    const traceLog = (mockState.outputChannels[0]?.lines ?? []).join('\n');
+    expect(traceLog).not.toContain('-32603');
+    expect(traceLog).not.toContain('internal compiler error');
+    await deactivate();
+
+    await assertPhase114fStdlibCorpusClean();
   }, 60_000);
 });
