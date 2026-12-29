@@ -118,7 +118,7 @@ const ALLOWED_LEAF_PREFIXES: ReadonlySet<string> = new Set<string>([
   'variable',
 ]);
 
-/** Canonical 49 reserved CoreX keywords (`mod` retired in `Phase 11.4a` `DR-30`). */
+/** Canonical 49 reserved CoreX keywords (`TokenKind` `123` variants; `mod` is contextual per `Phase 11.4g`). */
 const RESERVED_KEYWORDS = [
   'Self',
   'and',
@@ -212,10 +212,11 @@ const CONSTRAINED_TYPE_GROUPS = [
   'Unsigned',
 ] as const;
 
-/** Canonical 9 active contextual keywords and modifiers in CoreX (`Phase 11.4b`). */
+/** Canonical 10 active contextual keywords and modifiers in CoreX (`Phase 11.4g`). */
 const CONTEXTUAL_KEYWORDS = [
   'bench',
   'dyn',
+  'mod',
   'null',
   'out',
   'pkg',
@@ -668,10 +669,11 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
     }
   });
 
-  it('distinguishes all 9 active contextual keywords in syntactic vs ordinary identifier positions and flags retired distinct/inout/static/any', () => {
-    expect(CONTEXTUAL_KEYWORDS).toHaveLength(9);
+  it('distinguishes all 10 active contextual keywords in syntactic vs ordinary identifier positions and flags retired distinct/inout/static/any', () => {
+    expect(CONTEXTUAL_KEYWORDS).toHaveLength(10);
 
     const positiveContextual = [
+      'pub mod SubNs { pub const TAG: u32 = 1_u32; }',
       'pub(pkg) fn internal_pkg() {}',
       'pub(super) fn internal_super() {}',
       '@soa pub struct LaneRow { pub lane: f32 }',
@@ -690,6 +692,7 @@ describe('DR-22 keywords, primitives, contextual keywords, and Constrained Type 
     const posTokens = tokenizeNonWhitespace(grammar, positiveContextual);
     assertStrictCorexScopeInvariants('contextual-positive', posTokens);
 
+    expect(findToken(posTokens, 'mod').leafScope).toBe('keyword.other.mod.corex');
     expect(findToken(posTokens, 'pkg').leafScope).toBe('storage.modifier.visibility.scope.corex');
     expect(findToken(posTokens, 'super').leafScope).toBe('storage.modifier.visibility.scope.corex');
     expect(findToken(posTokens, 'soa').leafScope).toBe('storage.modifier.soa.corex');
@@ -3058,5 +3061,180 @@ describe('Phase 11.4f STD-09 – @constructor Path, / & /= path-join seam, and c
 
     // [4] `acc /= "lib.cx"`:
     expect(findToken(tokens, '/=', 0).leafScope).toBe('keyword.operator.assignment.compound.corex');
+  });
+});
+
+// ------- Phase 11.4g Scoped with/for, Inline mod & @cfg -------
+
+describe('Phase 11.4g surface grammar (scoped with/for, SW-047 inline mod, SW-029 @cfg, SW-031/037/039) & 50K-char ReDoS', () => {
+  it('scopes with [mut] [name [: T] :=] expr, for x in own? iter, [pub] mod Name { … }, top-level @compile_assert, inline @cfg, and @atomic_rmw_*', () => {
+    const grammar = getCorexGrammar();
+
+    const phase114gSnippet = [
+      'use cx/fs.{Dir, File};',
+      'use cx/io.{StdoutLock, stdout_locked};',
+      'use cx/mem.Arena;',
+      '',
+      '@compile_assert(@size_of[usize]() >= 4_usize, "32-bit+ pointer target required");',
+      '',
+      'pub type PlatformWord = if @cfg(target.ptr_width == 64) => u64',
+      '    else if @cfg(target.os == "wasi") => u32',
+      '    else usize;',
+      'pub const WORD_LANES: usize = if @cfg(target.ptr_width == 64) => 8_usize else 4_usize;',
+      '',
+      '@repr(transparent) @interior_mutable',
+      'pub struct CellWrap[T] {',
+      '    value: T,',
+      '}',
+      '',
+      'pub struct CustomGuard(u32);',
+      'impl Scoped for CustomGuard {',
+      '    fn close_scoped(own self) { _ = self.0; }',
+      '}',
+      '',
+      'pub mod Hex {',
+      '    pub fn encode_nibble(nibble: u8, /): u8 => nibble;',
+      '}',
+      '',
+      'mod detail {',
+      '    pub mod BG {',
+      '        pub const RED_CODE: u8 = 31_u8;',
+      '    }',
+      '}',
+      '',
+      'pub fn run_scoped_pipeline(root: &Dir, slot: *mut u32): u32!FsError {',
+      '    with CustomGuard(1_u32) {',
+      '        with',
+      '            mut arena := Arena.new(),',
+      '            context.allocator = arena.as_handle(),',
+      '            in_file := (root.path() / "input.cx").open()?,',
+      '            mut out_lock: StdoutLock := stdout_locked(),',
+      '        {',
+      '            _ = (&in_file, &mut out_lock);',
+      '        }',
+      '    }',
+      '    for entry in own? root.rglob("*.cx")? {',
+      '        _ = entry;',
+      '    }',
+      '    let prev_and = unsafe { @atomic_rmw_and(slot, 0xFF_u32, .AcqRel) };',
+      '    let prev_nand = unsafe { @atomic_rmw_nand(slot, 0x0F_u32, .SeqCst) };',
+      '    let prev_or = unsafe { @atomic_rmw_or(slot, 0x01_u32, .Release) };',
+      '    let prev_xor = unsafe { @atomic_rmw_xor(slot, 0x10_u32, .Relaxed) };',
+      '    let prev_min = unsafe { @atomic_rmw_min(slot, 4_u32, .Acquire) };',
+      '    let prev_max = unsafe { @atomic_rmw_max(slot, 8_u32, .SeqCst) };',
+      '    _ = (prev_nand, prev_or, prev_xor, prev_min, prev_max);',
+      '    return .Ok(prev_and + (Hex.encode_nibble(detail.BG.RED_CODE) as u32));',
+      '}',
+    ].join('\n');
+
+    const tokens = tokenizeNonWhitespace(grammar, phase114gSnippet);
+    assertStrictCorexScopeInvariants('phase114g-with-for-mod-cfg-atomics', tokens);
+
+    // [1] Top-level `@compile_assert(…);`:
+    expect(findToken(tokens, 'compile_assert').leafScope).toBe(
+      'support.function.builtin.intrinsic.corex'
+    );
+    expect(findToken(tokens, 'size_of').leafScope).toBe('support.function.builtin.intrinsic.corex');
+
+    // [2] `SW-029` `pub type PlatformWord = if @cfg(…) => u64 else if @cfg(…) => u32 else usize;`:
+    // Verify `@cfg` preserves `storage.type.annotation.corex` (NOT hijacked by `meta.intrinsic.corex`):
+    expect(findToken(tokens, 'PlatformWord').leafScope).toBe('entity.name.type.corex');
+    for (let occ = 0; occ < 3; occ += 1) {
+      const cfgTok = findToken(tokens, 'cfg', occ);
+      expect(cfgTok.leafScope).toBe('storage.type.annotation.corex');
+      expect(hasScopeMatching(cfgTok, 'support.function.builtin.intrinsic.corex')).toBe(false);
+    }
+    expect(findToken(tokens, 'if', 0).leafScope).toBe('keyword.control.corex');
+    expect(findToken(tokens, 'else', 0).leafScope).toBe('keyword.control.corex');
+    expect(findToken(tokens, 'WORD_LANES').leafScope).toBe('entity.name.constant.corex');
+
+    // [3] `@interior_mutable` and prelude `Scoped` trait:
+    expect(findToken(tokens, 'interior_mutable').leafScope).toBe('storage.type.annotation.corex');
+    expect(findToken(tokens, 'Scoped').leafScope).toBe('entity.name.type.interface.corex');
+
+    // [4] `SW-047` `[pub] mod Name { … }` (`PascalCase`, `snake_case`, and `UPPER_CASE` nested):
+    for (let occ = 0; occ < 3; occ += 1) {
+      const modKw = findToken(tokens, 'mod', occ);
+      expect(modKw.leafScope).toBe('keyword.other.mod.corex');
+      expect(hasScopeMatching(modKw, 'keyword.declaration.module.corex')).toBe(true);
+    }
+    for (const modName of ['Hex', 'detail', 'BG']) {
+      const nameTok = findToken(tokens, modName, 0);
+      expect(nameTok.leafScope).toBe('entity.name.namespace.corex');
+      expect(hasScopeMatching(nameTok, 'support.module.corex')).toBe(true);
+    }
+
+    // Retired `pub mod legacy_mod;` and `use foo.mod;` MUST still flag `invalid.illegal.retired-mod.corex`:
+    for (const retiredSnippet of ['pub mod legacy_mod;', 'mod out_of_line;', 'use cx/fs.mod;']) {
+      const retiredTokens = tokenizeNonWhitespace(grammar, retiredSnippet);
+      expect(findToken(retiredTokens, 'mod').leafScope).toBe('invalid.illegal.retired-mod.corex');
+    }
+
+    // Unclosed `use` recovers cleanly before `mod Name { … }`:
+    const unclosedUseBeforeMod = tokenizeNonWhitespace(
+      grammar,
+      ['use cx/fs', 'mod RecoveredMod {', '    pub fn ok(): u32 => 1_u32;', '}'].join('\n')
+    );
+    assertStrictCorexScopeInvariants('unclosed-use-recovery-before-mod', unclosedUseBeforeMod);
+    expect(findToken(unclosedUseBeforeMod, 'mod').leafScope).toBe('keyword.other.mod.corex');
+    expect(findToken(unclosedUseBeforeMod, 'RecoveredMod').leafScope).toBe(
+      'entity.name.namespace.corex'
+    );
+
+    // [5] Scoped `with [mut] [name [: T] :=] expr` and `context.allocator = …`:
+    expect(findToken(tokens, 'with', 0).leafScope).toBe('keyword.control.corex');
+    expect(findToken(tokens, 'with', 1).leafScope).toBe('keyword.control.corex');
+    expect(findToken(tokens, 'mut', 0).leafScope).toBe('storage.modifier.mutability.corex');
+    expect(findToken(tokens, 'arena', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, ':=', 0).leafScope).toBe('keyword.operator.assignment.walrus.corex');
+    expect(findToken(tokens, 'context').leafScope).toBe('keyword.other.corex');
+    expect(findToken(tokens, 'in_file', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, ':=', 1).leafScope).toBe('keyword.operator.assignment.walrus.corex');
+    expect(findToken(tokens, 'mut', 1).leafScope).toBe('storage.modifier.mutability.corex');
+    expect(findToken(tokens, 'out_lock', 0).leafScope).toBe('variable.other.readwrite.corex');
+    expect(findToken(tokens, 'StdoutLock', 1).leafScope).toBe('entity.name.type.corex');
+    expect(findToken(tokens, ':=', 2).leafScope).toBe('keyword.operator.assignment.walrus.corex');
+
+    // [6] `SW-050` `for entry in own? root.rglob("*.cx")?`:
+    expect(findToken(tokens, 'for').leafScope).toBe('keyword.control.corex');
+    expect(findToken(tokens, 'in').leafScope).toBe('keyword.control.corex');
+    expect(findToken(tokens, 'own', 1).leafScope).toBe('storage.modifier.ownership.corex');
+    expect(findToken(tokens, '?', 1).leafScope).toBe('keyword.operator.try-optional.corex');
+    expect(findToken(tokens, '?', 2).leafScope).toBe('keyword.operator.try-optional.corex');
+
+    // [7] `SW-039` 6 new `@atomic_rmw_{and,nand,or,xor,min,max}` intrinsics:
+    for (const rmwIntr of [
+      'atomic_rmw_and',
+      'atomic_rmw_nand',
+      'atomic_rmw_or',
+      'atomic_rmw_xor',
+      'atomic_rmw_min',
+      'atomic_rmw_max',
+    ]) {
+      const rmwTok = findToken(tokens, rmwIntr);
+      expect(rmwTok.leafScope).toBe('support.function.builtin.intrinsic.corex');
+      expect(hasScopeMatching(rmwTok, 'storage.type.annotation.corex')).toBe(true);
+    }
+  });
+
+  it('benchmarks 50,000-character Phase 11.4g adversarial ReDoS lines in < 250 ms', () => {
+    const grammar = getCorexGrammar();
+    const adversarial114gLines = [
+      `with ${'mut guard_item := acquire_resource(), '.repeat(1350)}tail := finish() {}`,
+      `with mut typed_res: ${'Map[str, Vec[u32]] '.repeat(2700)}unclosed_without_walrus`,
+      `pub mod ${'NestedModName_'.repeat(3700)}TailMod { pub fn f() {} }`,
+      `pub type WideCfg = ${'if @cfg(target.os == "linux") => u64 else '.repeat(1200)}usize;`,
+      `for item in own? ${'iter_step.chain() / '.repeat(2600)}leaf_iter? {}`,
+      `let rmw = unsafe { ${'@atomic_rmw_and(slot, 1_u32, .SeqCst) + '.repeat(1300)}0_u32 };`,
+    ];
+
+    for (const line50k of adversarial114gLines) {
+      expect(line50k.length).toBeGreaterThanOrEqual(50_000);
+      const startTime = performance.now();
+      const result = grammar.tokenizeLine(line50k, INITIAL);
+      const elapsed = performance.now() - startTime;
+      expect(result.stoppedEarly).toBe(false);
+      expect(elapsed).toBeLessThan(250);
+    }
   });
 });

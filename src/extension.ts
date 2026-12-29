@@ -1158,6 +1158,48 @@ function appendStripGuideRanges(
 }
 
 /**
+ * Sorts and merges overlapping or adjacent single-line muted decoration ranges so CSS opacity never stacks.
+ *
+ * @param ranges   Candidate single-line muted decoration ranges.
+ */
+function coalesceMutedRanges(ranges: readonly Range[]): Range[] {
+  if (ranges.length <= 1) {
+    return [...ranges];
+  }
+  const sorted = ranges.toSorted(
+    (left, right) =>
+      left.start.line - right.start.line ||
+      left.start.character - right.start.character ||
+      right.end.character - left.end.character
+  );
+  let [activeRange] = sorted;
+  if (activeRange === undefined) {
+    return [];
+  }
+  const merged: Range[] = [];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const nextRange = sorted[i];
+    if (nextRange !== undefined) {
+      if (
+        activeRange.start.line === activeRange.end.line &&
+        nextRange.start.line === nextRange.end.line &&
+        nextRange.start.line === activeRange.start.line &&
+        nextRange.start.character <= activeRange.end.character
+      ) {
+        if (nextRange.end.character > activeRange.end.character) {
+          activeRange = new Range(activeRange.start, nextRange.end);
+        }
+      } else {
+        merged.push(activeRange);
+        activeRange = nextRange;
+      }
+    }
+  }
+  merged.push(activeRange);
+  return merged;
+}
+
+/**
  * Computes and applies multiline strip-margin guides and muted-opacity ranges on `editor`.
  *
  * @param editor   Visible CoreX text editor to decorate.
@@ -1246,7 +1288,7 @@ function decorateCorexEditor(editor: TextEditor): void {
   }
 
   editor.setDecorations(stripGuideDecoration, stripRanges);
-  editor.setDecorations(mutedDimDecoration, mutedRanges);
+  editor.setDecorations(mutedDimDecoration, coalesceMutedRanges(mutedRanges));
 }
 
 /** Schedules a `35 ms` debounced decoration pass across all visible `.cx` editors (`±32`-line viewport overscan). */

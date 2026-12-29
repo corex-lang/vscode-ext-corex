@@ -761,9 +761,9 @@
           }
         },
         {
-          "comment": "All 84 built-in CoreX compiler intrinsics (IntrinsicKind 0..83)",
+          "comment": "All 90 expression/statement built-in CoreX compiler intrinsics (excluding dual-purpose @cfg attribute)",
           "name": "meta.intrinsic.corex",
-          "match": "(@)(align_of|as_bytes|atomic_cmpxchg|atomic_fence|atomic_load|atomic_rmw_add|atomic_rmw_sub|atomic_rmw_xchg|atomic_store|bit_cast|black_box|c_import|caller_location|compile_assert|compile_error|ctx_next_rng_seed|default_init|drop_in_place|drop_trace|embed_bytes|field|field_attr_lookup|fmt_write|forget|from_be_bytes|from_bytes|from_le_bytes|has_field|implements|memcpy|memmove|memset|panic|poll_reload|ptr_copy|ptr_copy_nonoverlapping|ptr_eq|ptr_read|ptr_write|simd_add|simd_and|simd_bitmask|simd_eq|simd_gt_s8|simd_load_unaligned|simd_lt_s8|simd_mul|simd_or|simd_reduce_add|simd_rotl|simd_rotr|simd_shl|simd_shl_u8|simd_shr|simd_shr_u8|simd_shuffle|simd_splat|simd_store_unaligned|simd_sub|simd_swizzle|simd_xor|size_of|slice_from_raw_parts|slice_from_raw_parts_mut|sqrt|str_from_utf8_unchecked|sys_exit|sys_mmap|sys_munmap|sys_write|tls_alloc_state|tls_scratch_ptr|to_be_bytes|to_le_bytes|trap|type_info|type_info_id|type_name|variant_extract|variant_field|variant_init|variant_tag|view_bytes|wasm_memory_grow)\\b",
+          "match": "(@)(align_of|as_bytes|atomic_cmpxchg|atomic_fence|atomic_load|atomic_rmw_add|atomic_rmw_and|atomic_rmw_max|atomic_rmw_min|atomic_rmw_nand|atomic_rmw_or|atomic_rmw_sub|atomic_rmw_xchg|atomic_rmw_xor|atomic_store|bit_cast|black_box|c_import|caller_location|compile_assert|compile_error|ctx_next_rng_seed|default_init|drop_in_place|drop_trace|embed_bytes|field|field_attr_lookup|fmt_write|forget|from_be_bytes|from_bytes|from_le_bytes|has_field|implements|memcpy|memmove|memset|panic|poll_reload|ptr_copy|ptr_copy_nonoverlapping|ptr_eq|ptr_read|ptr_write|simd_add|simd_and|simd_bitmask|simd_eq|simd_gt_s8|simd_load_unaligned|simd_lt_s8|simd_mul|simd_or|simd_reduce_add|simd_rotl|simd_rotr|simd_shl|simd_shl_u8|simd_shr|simd_shr_u8|simd_shuffle|simd_splat|simd_store_unaligned|simd_sub|simd_swizzle|simd_xor|size_of|slice_from_raw_parts|slice_from_raw_parts_mut|sqrt|str_from_utf8_unchecked|sys_exit|sys_mmap|sys_munmap|sys_write|tls_alloc_state|tls_scratch_ptr|to_be_bytes|to_le_bytes|trap|type_info|type_info_id|type_name|variant_extract|variant_field|variant_init|variant_tag|view_bytes|wasm_memory_grow)\\b",
           "captures": {
             "1": { "name": "punctuation.definition.annotation.corex" },
             "2": { "name": "storage.type.annotation.corex support.function.builtin.intrinsic.corex" }
@@ -1179,7 +1179,15 @@
     "declarations": {
       "patterns": [
         {
-          "comment": "Retired mod keyword (DR-30 E0250)",
+          "comment": "SW-047 inline lexical sub-module ([pub] mod Name { … })",
+          "match": "\\b(mod)[ \\t]++([A-Za-z_][A-Za-z0-9_]*+)(?=[ \\t]*+(?:\\{|//|/\\*|/\\||/#|$))",
+          "captures": {
+            "1": { "name": "keyword.declaration.module.corex keyword.other.mod.corex" },
+            "2": { "name": "support.module.corex entity.name.namespace.corex" }
+          }
+        },
+        {
+          "comment": "Retired out-of-line mod keyword (DR-30 E0250)",
           "name": "invalid.illegal.retired-mod.corex",
           "match": "\\bmod\\b"
         },
@@ -1190,7 +1198,7 @@
           "beginCaptures": {
             "1": { "name": "keyword.control.import.corex" }
           },
-          "end": "(;)|(?=^[ \\t]*(?:pub|async|unsafe|comptime|fn|struct|enum|union|bit_field|trait|impl|type|const|extern|test|bench|@)\\b)",
+          "end": "(;)|(?=^[ \\t]*(?:pub|async|unsafe|comptime|fn|struct|enum|union|bit_field|trait|impl|type|const|extern|test|bench|mod|@)\\b)",
           "endCaptures": {
             "1": { "name": "punctuation.terminator.statement.corex" }
           },
@@ -1255,7 +1263,7 @@
               "beginCaptures": {
                 "0": { "name": "punctuation.accessor.dot.corex" }
               },
-              "end": "(?=;)|(?=^[ \\t]*(?:pub|async|unsafe|comptime|fn|struct|enum|union|bit_field|trait|impl|type|const|extern|test|bench|@)\\b)",
+              "end": "(?=;)|(?=^[ \\t]*(?:pub|async|unsafe|comptime|fn|struct|enum|union|bit_field|trait|impl|type|const|extern|test|bench|mod|@)\\b)",
               "patterns": [
                 { "include": "#comments" },
                 {
@@ -1531,8 +1539,8 @@
           }
         },
         {
-          "comment": "Typed pattern sub-binding and SW-035 walrus binding ([var | & | &mut] x: T := expr)",
-          "begin": "(?:\\b(var)[ \\t]+|(&)(?:[ \\t]*(mut)[ \\t]+|[ \\t]*))?\\b(?!(?:self|true|false|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)([a-z_][a-z0-9_]*)[ \\t]*(:)(?!=)(?=(?>(?:[^;:\\r\\n,\\(\\)\\[\\]\\{\\}]+|:(?!=)|\\([^;\\r\\n\\(\\)]*\\)|\\[[^;\\r\\n\\[\\]]*\\])*):=)",
+          "comment": "Typed pattern sub-binding, SW-035 walrus binding, and scoped with binding ([var | mut | & | &mut] x: T := expr)",
+          "begin": "(?:\\b(var|mut)[ \\t]++|(&)(?:[ \\t]++(mut)[ \\t]++|[ \\t]*+))?\\b(?!(?:self|true|false|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)([a-z_][a-z0-9_]*+)[ \\t]*+(:)(?!=)(?=(?>(?:[^;:\\r\\n,\\(\\)\\[\\]\\{\\}]+|:(?!=)|\\([^;\\r\\n\\(\\)]*\\)|\\[[^;\\r\\n\\[\\]]*\\])*):=)",
           "beginCaptures": {
             "1": { "name": "storage.modifier.mutability.corex" },
             "2": { "name": "keyword.operator.borrow.corex" },
@@ -1555,8 +1563,8 @@
           ]
         },
         {
-          "comment": "Untyped pattern sub-binding ([var | & | &mut] x := Pat) and SW-035 walrus binding ([var] x := expr)",
-          "match": "(?:\\b(var)[ \\t]+|(&)(?:[ \\t]*(mut)[ \\t]+|[ \\t]*))?\\b(?!(?:self|true|false|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)([a-z_][a-z0-9_]*)[ \\t]*(:=)",
+          "comment": "Untyped pattern sub-binding ([var | & | &mut] x := Pat), SW-035 walrus binding, and scoped with binding ([var | mut] x := expr)",
+          "match": "(?:\\b(var|mut)[ \\t]++|(&)(?:[ \\t]++(mut)[ \\t]++|[ \\t]*+))?\\b(?!(?:self|true|false|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\b)([a-z_][a-z0-9_]*+)[ \\t]*+(:=)",
           "captures": {
             "1": { "name": "storage.modifier.mutability.corex" },
             "2": { "name": "keyword.operator.borrow.corex" },
@@ -1911,7 +1919,7 @@
         {
           "comment": "Built-in global prelude and @derive traits",
           "name": "entity.name.type.interface.corex",
-          "match": "\\b(?:Arbitrary|AutoDrop|Clone|Debug|Default|Deserialize|Display|Drop|From|FromError|Future|Hash|Hasher|Iterator|Send|Serialize|Sync)\\b"
+          "match": "\\b(?:Arbitrary|AutoDrop|Clone|Debug|Default|Deserialize|Display|Drop|From|FromError|Future|Hash|Hasher|Iterator|Scoped|Send|Serialize|Sync)\\b"
         },
         {
           "comment": "DR-26 ADR-26F contextual and typed raw-pointer .null constant",

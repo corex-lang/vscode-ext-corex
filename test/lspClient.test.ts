@@ -204,6 +204,17 @@ interface SignatureHelpProviderHandle {
   ) => Promise<MockSignatureHelp | null>;
 }
 
+/** Structural shape of a registered `ReferenceProvider` in `vscode` mock. */
+interface ReferenceProviderHandle {
+  /** Queries symbol reference locations at `position` in `document`. */
+  readonly provideReferences: (
+    document: MockTextDocument,
+    position: { readonly character: number; readonly line: number },
+    context: { readonly includeDeclaration: boolean },
+    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+  ) => Promise<readonly MockLocation[] | null>;
+}
+
 /** Structural shape of a registered `RenameProvider` in `vscode` mock. */
 interface RenameProviderHandle {
   /** Validates rename target range and placeholder at `position`. */
@@ -285,9 +296,9 @@ const createdTempDirs: string[] = [];
 /** Subscriptions pushed onto a mock `ExtensionContext` during `activate()`. */
 const contextSubscriptions: MockDisposable[] = [];
 
-/** Resolves the live Stage-0 `corex` binary via Tier 3 sibling discovery. */
+/** Resolves the live Stage-0 `corex` binary via `COREX_LSP_BIN` or Tier 3 sibling discovery. */
 function getLiveBinaryPath(): string {
-  const res = resolveCorexBinary('', {
+  const res = resolveCorexBinary(process.env.COREX_LSP_BIN ?? '', {
     env: {},
     homeDir: path.resolve('/non-existent-home'),
     workspaceDirs: [EXT_ROOT],
@@ -1415,6 +1426,592 @@ async function assertPhase114fStdlibCorpusClean(): Promise<void> {
       expect(report.items, `${entry.relLabel} expected 0 diagnostics`).toEqual([]);
     }
   }
+  expect(protocolErrors).toEqual([]);
+  await stopLspClient(corpusSession);
+}
+
+/**
+ * Applies `semanticTokens/full/delta` splices onto `previousData` and returns the updated buffer.
+ */
+function applySemanticTokensDeltaEdits(
+  previousData: readonly number[] | Uint32Array,
+  deltaResult: {
+    readonly data?: readonly number[] | Uint32Array;
+    readonly edits?: readonly unknown[];
+    readonly resultId?: string;
+  } | null
+): Uint32Array {
+  if (deltaResult === null) {
+    throw new Error('Expected non-null semanticTokens/full/delta response.');
+  }
+  if (deltaResult.data !== undefined) {
+    return new Uint32Array(deltaResult.data);
+  }
+  const working = [...previousData];
+  const rawEdits = (deltaResult.edits ?? []) as readonly {
+    readonly data?: readonly number[] | Uint32Array;
+    readonly deleteCount: number;
+    readonly start: number;
+  }[];
+  const ordered = rawEdits.toSorted((left, right) => right.start - left.start);
+  for (const edit of ordered) {
+    const insertValues = edit.data === undefined ? [] : [...edit.data];
+    working.splice(edit.start, edit.deleteCount, ...insertValues);
+  }
+  return new Uint32Array(working);
+}
+
+/**
+ * Verifies custom (`SEM_TOK_METHOD` `11`) vs primitive (`SEM_TOK_OPERATOR` `18` / non-method) operator tokens in `main.cx`.
+ */
+function verifyPhase114gLocalOperatorClassification(
+  decoded: readonly DecodedSemanticToken[],
+  text: string
+): void {
+  const customMethodExpectations: readonly (readonly [string, string])[] = [
+    ['FlagMask { bits: 1_u32 } | FlagMask { bits: 2_u32 }', '|'],
+    ['mask_acc |= FlagMask { bits: 4_u32 }', '|='],
+    ['ring_buf[1_usize] =', '['],
+    ['ring_buf[1_usize] =', ']'],
+    ['ring_buf[0_usize] +', '['],
+    ['ring_buf[0_usize] +', ']'],
+  ];
+  for (const [anchor, lexeme] of customMethodExpectations) {
+    expect(
+      findDecodedSemanticToken(decoded, text, anchor, lexeme, 11),
+      `Expected SEM_TOK_METHOD (11) on '${lexeme}' at '${anchor}'`
+    ).toBeDefined();
+  }
+
+  expect(
+    findDecodedSemanticToken(decoded, text, '(1_u32 | 2_u32)', '|', 18),
+    'Expected SEM_TOK_OPERATOR (18) on primitive bitwise |'
+  ).toBeDefined();
+
+  const primitiveNonMethodSites: readonly (readonly [string, string])[] = [
+    ['delta_in + 10_i32 - 2_i32', '+'],
+    ['10_i32 - 2_i32', '-'],
+    ['20_u32 / 4_u32', '/'],
+    ['prim_quot /= 2_u32;', '/='],
+    ['prim_bits |= 8_u32;', '|='],
+    ['prim_slice[0_usize]', '['],
+    ['prim_slice[0_usize]', ']'],
+  ];
+  for (const [anchor, lexeme] of primitiveNonMethodSites) {
+    const anyTok = findDecodedSemanticToken(decoded, text, anchor, lexeme);
+    expect(anyTok?.tokenType, `Primitive '${lexeme}' must never emit SEM_TOK_METHOD (11)`).not.toBe(
+      11
+    );
+    if (anyTok !== undefined) {
+      expect(anyTok.tokenType).toBe(18);
+    }
+  }
+}
+
+/**
+ * Asserts custom `|`, `|=`, and `subscript` `[]` emit `SEM_TOK_METHOD` (`11`) across full & delta tokens.
+ */
+async function assertPhase114gCustomOperatorTokensAndDelta(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  semProvider: SemanticTokensProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const fullSem = await semProvider.provideDocumentSemanticTokens(mainDoc, token);
+  expect(fullSem).not.toBeNull();
+  const baseData = fullSem ? fullSem.data : new Uint32Array();
+  const baseResultId = fullSem?.resultId ?? '';
+  expect(baseResultId.length).toBeGreaterThan(0);
+  verifyPhase114gLocalOperatorClassification(decodeSemanticTokens(baseData), mainSource);
+
+  const prefixComment = '// Incremental delta shift probe:\n';
+  changeMockDocument(mainDoc, prefixComment, new Range(0, 0, 0, 0));
+  const shiftedSource = `${prefixComment}${mainSource}`;
+  await waitUntil(
+    () => readMainMockDiagnostics(mainDoc).length === 0,
+    'clean diagnostics after delta prefix comment insert'
+  );
+  const deltaResp =
+    (await semProvider.provideDocumentSemanticTokensEdits?.(mainDoc, baseResultId, token)) ?? null;
+  const patchedData = applySemanticTokensDeltaEdits(baseData, deltaResp);
+  verifyPhase114gLocalOperatorClassification(decodeSemanticTokens(patchedData), shiftedSource);
+
+  changeMockDocument(mainDoc, '', new Range(0, 0, 1, 0));
+  expect(mainDoc.getText()).toBe(mainSource);
+  await waitUntil(
+    () => readMainMockDiagnostics(mainDoc).length === 0,
+    'clean diagnostics after removing delta prefix comment'
+  );
+}
+
+/**
+ * Verifies `Ctrl+Space` inside `@my_attr(…)` suggests remaining schema fields with types, defaults, and `/|` docs.
+ */
+async function assertPhase114gAttrKeyCompletion(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  completionProvider: CompletionProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const attrTarget = '@my_attr(max_retries: 5_u32, span_tag: "alpha")';
+  const attrReplacement = '@my_attr(max_retries: 5_u32, )';
+  const attrRange = findSubstringRange(mainSource, attrTarget);
+  changeMockDocument(mainDoc, attrReplacement, attrRange);
+  const compList = await completionProvider.provideCompletionItems(
+    mainDoc,
+    new Position(
+      attrRange.start.line,
+      attrRange.start.character + '@my_attr(max_retries: 5_u32, '.length
+    ),
+    token
+  );
+  const compItems = compList?.items ?? [];
+  const spanTagItem = compItems.find((item) => item.label === 'span_tag');
+  const strictCheckItem = compItems.find((item) => item.label === 'strict_check');
+  expect(compItems.some((item) => item.label === 'max_retries')).toBe(false);
+  expect(spanTagItem).toBeDefined();
+  expect(spanTagItem?.detail).toContain('str = "core"');
+  expect(spanTagItem?.insertText).toBe('span_tag: ');
+  const spanDoc = spanTagItem?.documentation;
+  const spanDocText = typeof spanDoc === 'string' ? spanDoc : (spanDoc?.value ?? '');
+  expect(spanDocText).toContain('Telemetry span tag attached to traces.');
+  expect(strictCheckItem?.detail).toContain('bool = false');
+  expect(strictCheckItem?.insertText).toBe('strict_check: ');
+
+  changeMockDocument(
+    mainDoc,
+    attrTarget,
+    new Range(
+      attrRange.start.line,
+      attrRange.start.character,
+      attrRange.start.line,
+      attrRange.start.character + attrReplacement.length
+    )
+  );
+  expect(mainDoc.getText()).toBe(mainSource);
+  await waitUntil(
+    () => readMainMockDiagnostics(mainDoc).length === 0,
+    'clean diagnostics after restoring @my_attr completion probe'
+  );
+}
+
+/**
+ * Verifies `@my_attr(key: …)` hover, `F12` definition, references, `Ctrl+Space` completion, and `F2` rename.
+ */
+async function assertPhase114gAttrKeyIntelliSense(
+  mainDoc: MockTextDocument,
+  schemaDoc: MockTextDocument,
+  mainSource: string,
+  schemaSource: string,
+  hoverProvider: HoverProviderHandle,
+  defProvider: DefinitionProviderHandle,
+  refProvider: ReferenceProviderHandle,
+  completionProvider: CompletionProviderHandle,
+  renameProvider: RenameProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const retriesArgPos = findAnchoredPosition(
+    mainSource,
+    '@my_attr(max_retries: 5_u32',
+    'max_retries'
+  );
+  const schemaFieldLine = findSubstringRange(schemaSource, 'pub max_retries: u32 = 3_u32,').start
+    .line;
+
+  const [keyHover, keyDef, refsWithDecl, refsNoDecl, prepRename, renameWsEdit] = await Promise.all([
+    hoverProvider.provideHover(mainDoc, retriesArgPos, token),
+    defProvider.provideDefinition(mainDoc, retriesArgPos, token),
+    refProvider.provideReferences(mainDoc, retriesArgPos, { includeDeclaration: true }, token),
+    refProvider.provideReferences(mainDoc, retriesArgPos, { includeDeclaration: false }, token),
+    renameProvider.prepareRename(mainDoc, retriesArgPos, token),
+    renameProvider.provideRenameEdits(mainDoc, retriesArgPos, 'retry_limit', token),
+  ]);
+
+  const hoverMd = (keyHover?.contents as MockMarkdownString | undefined)?.value ?? '';
+  expect(hoverMd).toContain('MyAttr');
+  expect(hoverMd).toContain('pub max_retries: u32 = 3_u32');
+  expect(hoverMd).toContain('Maximum retry attempts before aborting the operation.');
+
+  const defLocations = keyDef as readonly MockLocation[] | null;
+  expect(defLocations?.[0]?.uri.toString()).toBe(schemaDoc.uri.toString());
+  expect(defLocations?.[0]?.range.start.line).toBe(schemaFieldLine);
+
+  expect(refsWithDecl).toHaveLength(3);
+  const allRefLocs = refsWithDecl ?? [];
+  expect(
+    allRefLocs.some(
+      (loc) =>
+        loc.uri.toString() === schemaDoc.uri.toString() && loc.range.start.line === schemaFieldLine
+    )
+  ).toBe(true);
+  expect(refsNoDecl).toHaveLength(2);
+  for (const callRef of refsNoDecl ?? []) {
+    expect(callRef.uri.toString()).toBe(mainDoc.uri.toString());
+  }
+
+  expect(prepRename?.placeholder).toBe('max_retries');
+  const schemaRenameEdits = renameWsEdit?.get(schemaDoc.uri) ?? [];
+  const mainRenameEdits = renameWsEdit?.get(mainDoc.uri) ?? [];
+  expect(schemaRenameEdits).toHaveLength(1);
+  expect(schemaRenameEdits[0]?.range.start.line).toBe(schemaFieldLine);
+  expect(schemaRenameEdits[0]?.newText).toBe('retry_limit');
+  expect(mainRenameEdits).toHaveLength(2);
+  for (const edit of mainRenameEdits) {
+    expect(edit.newText).toBe('retry_limit');
+  }
+
+  await assertPhase114gAttrKeyCompletion(mainDoc, mainSource, completionProvider, token);
+}
+
+/**
+ * Asserts a hover Markdown payload reports a finite `**stack:**` summary without spurious `may block`, `unbounded (recursive)`, or `<error>`.
+ */
+function assertCleanHoverContractFooter(mdText: string, label: string): void {
+  expect(mdText.length, `Expected non-empty hover for ${label}`).toBeGreaterThan(0);
+  expect(mdText, `Expected stack footer in hover for ${label}`).toContain('**stack:**');
+  expect(mdText, `Unexpected 'may block' in hover for ${label}`).not.toContain('may block');
+  expect(mdText, `Unexpected 'unbounded (recursive)' in hover for ${label}`).not.toContain(
+    'unbounded (recursive)'
+  );
+  expect(mdText, `Unexpected '<error>' in hover for ${label}`).not.toContain('<error>');
+}
+
+/**
+ * Verifies `W0401` unreachable statements after `: never` (`panic` & custom `: never`), `return`, `break`, and `continue` emit `DiagnosticTag.Unnecessary` and editor fade decorations.
+ */
+async function assertPhase114gUnreachableFading(workspaceDir: string): Promise<void> {
+  const deadPath = path.join(workspaceDir, 'src', 'dead_code.cx');
+  const deadSource = [
+    '/# Phase 11.4g W0401 Unreachable Code Fading Probe',
+    '',
+    '/| Custom diverging helper returning `never`.',
+    'fn abort_forever(): never => panic("halt");',
+    '',
+    '/| Exercises unreachable statements after `panic` and custom `: never` call.',
+    'pub fn probe_never_fading(mode: u32, /): usize {',
+    '    if mode == 0_u32 {',
+    '        panic("boom");',
+    '        let dead_after_panic: str = "λ─𐍈";',
+    '        return dead_after_panic.len();',
+    '    }',
+    '    if mode == 1_u32 {',
+    '        abort_forever();',
+    '        let dead_after_never = 22_usize;',
+    '        return dead_after_never;',
+    '    }',
+    '    if mode == 2_u32 {',
+    '        return 10_usize;',
+    '        let dead_after_return = 33_usize;',
+    '        _ = dead_after_return;',
+    '    }',
+    '    var step = 0_usize;',
+    '    while step < 4_usize {',
+    '        step += 1_usize;',
+    '        if step == 1_usize {',
+    '            continue;',
+    '            let dead_after_continue = 44_usize;',
+    '            _ = dead_after_continue;',
+    '        }',
+    '        break;',
+    '        let dead_after_break = 55_usize;',
+    '        _ = dead_after_break;',
+    '    }',
+    '    return step;',
+    '}',
+    '',
+  ].join('\n');
+
+  await writeFile(deadPath, deadSource, 'utf8');
+  const deadDoc = openMockDocument({ fsPath: deadPath, text: deadSource });
+  const deadEditor = openMockTextEditor(deadDoc);
+
+  const deadAnchors = [
+    'let dead_after_panic: str = "λ─𐍈";',
+    'let dead_after_never = 22_usize;',
+    'let dead_after_return = 33_usize;',
+    'let dead_after_continue = 44_usize;',
+    'let dead_after_break = 55_usize;',
+  ] as const;
+
+  await waitUntil(() => {
+    const diags = getMockState().collections[0]?.get(deadDoc.uri) ?? [];
+    const w0401Count = diags.filter((diag) => diag.code === 'W0401/unreachable-pattern').length;
+    const [, mutedDeco] = getMockState().decorationTypes;
+    const fadeRanges = mutedDeco ? deadEditor.getDecorations(mutedDeco) : [];
+    return (
+      w0401Count >= 5 &&
+      deadAnchors.every((anchor) => {
+        const expectedLine = findSubstringRange(deadSource, anchor).start.line;
+        return fadeRanges.some(
+          (rng) =>
+            rng.start.line === expectedLine &&
+            rng.end.character - rng.start.character === anchor.length
+        );
+      })
+    );
+  }, '5 W0401/unreachable-pattern diagnostics and UTF-16 muted fade decorations');
+
+  const deadDiags = getMockState().collections[0]?.get(deadDoc.uri) ?? [];
+  const w0401Diags = deadDiags.filter((diag) => diag.code === 'W0401/unreachable-pattern');
+  expect(w0401Diags.length).toBeGreaterThanOrEqual(5);
+  for (const diag of w0401Diags) {
+    expect(diag.severity).toBe(DiagnosticSeverity.Warning);
+    expect(diag.tags).toEqual([DiagnosticTag.Unnecessary]);
+  }
+
+  const [, mutedDeco] = getMockState().decorationTypes;
+  expect(mutedDeco?.options.opacity).toBe('0.58');
+  const appliedFadeRanges = mutedDeco ? deadEditor.getDecorations(mutedDeco) : [];
+  for (const anchor of deadAnchors) {
+    const expectedLine = findSubstringRange(deadSource, anchor).start.line;
+    expect(
+      appliedFadeRanges.some(
+        (rng) =>
+          rng.start.line === expectedLine &&
+          rng.end.character - rng.start.character >= anchor.length
+      ),
+      `Expected muted fade decoration covering '${anchor}' on line ${expectedLine}`
+    ).toBe(true);
+  }
+}
+
+/**
+ * Exercises ranged incremental `didChange` break-and-restore across `with guard := …`, `pub mod Sub { … }`, `@compile_assert(…);`, and `@my_attr(key: …)`.
+ */
+async function assertPhase114gRangedBreakAndRestore(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  semProvider: SemanticTokensProviderHandle,
+  hoverProvider: HoverProviderHandle,
+  defProvider: DefinitionProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const navProbePos = findAnchoredPosition(mainSource, 'use ./schema.my_attr;', 'my_attr');
+  const rangedMutations: readonly (readonly [string, string, string])[] = [
+    [
+      'scoped with guard :=',
+      'with mut guard_slot := (CustomGuard { token: prim_bits }) {',
+      'with mut guard_slot := {',
+    ],
+    ['inline pub mod Sub', 'pub mod Sub {', 'pub mod Sub;'],
+    [
+      'top-level @compile_assert',
+      '@compile_assert(@size_of[usize]() >= 4_usize, "32-bit+ pointer target required");',
+      '@compile_assert(,);',
+    ],
+    [
+      '@my_attr(key: …)',
+      '@my_attr(max_retries: 5_u32, span_tag: "alpha")',
+      '@my_attr(max_retries: )',
+    ],
+  ];
+
+  for (const [label, originalSlice, brokenSlice] of rangedMutations) {
+    const baselineSem = await semProvider.provideDocumentSemanticTokens(mainDoc, token);
+    const prevResultId = baselineSem?.resultId ?? '';
+    expect(prevResultId.length).toBeGreaterThan(0);
+
+    const targetRange = findSubstringRange(mainSource, originalSlice);
+    changeMockDocument(mainDoc, brokenSlice, targetRange);
+    await waitUntil(
+      () =>
+        readMainMockDiagnostics(mainDoc).some((diag) => diag.severity === DiagnosticSeverity.Error),
+      `error diagnostics during ranged break of ${label}`
+    );
+
+    const [deltaOnBreak, hoverOnBreak, defOnBreak] = await Promise.all([
+      semProvider.provideDocumentSemanticTokensEdits?.(mainDoc, prevResultId, token),
+      hoverProvider.provideHover(mainDoc, navProbePos, token),
+      defProvider.provideDefinition(mainDoc, navProbePos, token),
+    ]);
+    expect(deltaOnBreak, `Non-null semanticTokens/delta while ${label} is broken`).not.toBeNull();
+    expect(hoverOnBreak, `Non-null hover while ${label} is broken`).not.toBeNull();
+    expect(defOnBreak, `Non-null definition while ${label} is broken`).not.toBeNull();
+
+    changeMockDocument(
+      mainDoc,
+      originalSlice,
+      new Range(
+        targetRange.start.line,
+        targetRange.start.character,
+        targetRange.start.line,
+        targetRange.start.character + brokenSlice.length
+      )
+    );
+    expect(mainDoc.getText()).toBe(mainSource);
+    await waitUntil(
+      () => readMainMockDiagnostics(mainDoc).length === 0,
+      `0 diagnostics after ranged restore of ${label}`
+    );
+  }
+}
+
+/**
+ * Verifies custom `/` and `/=` `SEM_TOK_METHOD` (`11`) tokens on `stdlib/cx/path.cx`.
+ */
+function verifyPhase114gPathSlashTokens(
+  tokens: readonly DecodedSemanticToken[],
+  srcText: string
+): void {
+  expect(
+    findDecodedSemanticToken(
+      tokens,
+      srcText,
+      'type HeapRepr = if @cfg(target.ptr_width == 64)',
+      'HeapRepr',
+      1
+    )
+  ).toBeDefined();
+  expect(
+    findDecodedSemanticToken(tokens, srcText, 'Path("src") / "mir"', '/', 11),
+    'Expected SEM_TOK_METHOD (11) on Path / operator'
+  ).toBeDefined();
+  expect(
+    findDecodedSemanticToken(tokens, srcText, 'mir" / "sast.cx"', '/', 11),
+    'Expected SEM_TOK_METHOD (11) on chained Path / operator'
+  ).toBeDefined();
+  expect(
+    findDecodedSemanticToken(tokens, srcText, 'acc /= "types";', '/=', 11),
+    'Expected SEM_TOK_METHOD (11) on PathBuf /= str operator'
+  ).toBeDefined();
+  expect(
+    findDecodedSemanticToken(tokens, srcText, 'acc /= Path("layout.cx");', '/=', 11),
+    'Expected SEM_TOK_METHOD (11) on PathBuf /= Path operator'
+  ).toBeDefined();
+}
+
+/**
+ * Verifies module-specific semantic tokens, allocator hover summaries, and structured hovers across modernized `stdlib/cx/*.cx` and `core/*.cx` modules.
+ */
+async function verifyPhase114gCorpusEntryDetails(
+  corpusSession: LspClientSession,
+  entry: { readonly relLabel: string; readonly text: string; readonly uri: string },
+  decoded: readonly DecodedSemanticToken[]
+): Promise<void> {
+  if (entry.relLabel === 'stdlib/cx/path.cx') {
+    verifyPhase114gPathSlashTokens(decoded, entry.text);
+    const [pushHoverMd, suffixHoverMd] = await Promise.all([
+      fetchCorpusHoverMarkdown(
+        corpusSession,
+        entry.uri,
+        entry.text,
+        'pub fn push[S: str | Path | &PathBuf](&mut self',
+        'push'
+      ),
+      fetchCorpusHoverMarkdown(
+        corpusSession,
+        entry.uri,
+        entry.text,
+        'pub fn with_added_suffix(&self, extra_suffix: str',
+        'with_added_suffix'
+      ),
+    ]);
+    assertCleanHoverContractFooter(pushHoverMd, 'PathBuf.push');
+    expect(suffixHoverMd).toContain('PathBuf');
+    assertCleanHoverContractFooter(suffixHoverMd, 'Path.with_added_suffix');
+  } else if (entry.relLabel === 'stdlib/cx/encoding.cx') {
+    expect(findDecodedSemanticToken(decoded, entry.text, 'pub mod Hex {', 'Hex', 0)).toBeDefined();
+    expect(
+      findDecodedSemanticToken(decoded, entry.text, 'pub mod Base64 {', 'Base64', 0)
+    ).toBeDefined();
+    const hexHoverMd = await fetchCorpusHoverMarkdown(
+      corpusSession,
+      entry.uri,
+      entry.text,
+      'pub fn encode_into(src: &[u8], dst: &mut [u8]',
+      'encode_into'
+    );
+    expect(hexHoverMd).toContain('**Parameters**');
+    expect(hexHoverMd).toContain('**Errors**');
+    expect(hexHoverMd).not.toContain('<error>');
+  } else if (entry.relLabel === 'stdlib/cx/color.cx') {
+    expect(
+      findDecodedSemanticToken(decoded, entry.text, 'pub struct Color {', 'Color', 2)
+    ).toBeDefined();
+  } else if (entry.relLabel === 'core/mem.cx') {
+    expect(
+      findDecodedSemanticToken(decoded, entry.text, 'pub struct UnsafeCell[T] {', 'UnsafeCell', 2)
+    ).toBeDefined();
+    const unsafeCellHoverMd = await fetchCorpusHoverMarkdown(
+      corpusSession,
+      entry.uri,
+      entry.text,
+      'pub unsafe fn raw_get(cell_ptr: *UnsafeCell[T], /): *mut T',
+      'raw_get'
+    );
+    expect(unsafeCellHoverMd).toContain('**Safety**');
+    assertCleanHoverContractFooter(unsafeCellHoverMd, 'UnsafeCell.raw_get');
+  }
+}
+
+/**
+ * Dogfoods newly modernized `stdlib/cx/{path,encoding,color,io,ansi}.cx` & `core/mem.cx` through a live `--internal-core` `corex lsp` session.
+ */
+async function assertPhase114gStdlibDogfoodCorpus(): Promise<void> {
+  const cleanStdlibRelPaths = [
+    ['stdlib', 'cx', 'path.cx'],
+    ['stdlib', 'cx', 'encoding.cx'],
+    ['stdlib', 'cx', 'color.cx'],
+    ['stdlib', 'cx', 'io.cx'],
+    ['stdlib', 'cx', 'ansi.cx'],
+    ['core', 'mem.cx'],
+  ] as const;
+
+  const corpusEntries = await Promise.all(
+    cleanStdlibRelPaths.map(async (segments) => {
+      const filePath = path.resolve(COREX_ROOT, ...segments);
+      const text = await readFile(filePath, 'utf8');
+      return { relLabel: segments.join('/'), text, uri: Uri.file(filePath).toString() };
+    })
+  );
+
+  const protocolErrors: string[] = [];
+  const corpusSession = await startLspClient({
+    binaryPath: getLiveBinaryPath(),
+    cwd: COREX_ROOT,
+    isInternalCore: true,
+    onProtocolError: (summary) => {
+      protocolErrors.push(summary);
+    },
+    requestTimeoutMs: 60_000,
+    workspaceFolders: [{ name: 'corex', uri: Uri.file(COREX_ROOT).toString() }],
+  });
+  spawnedClients.push(corpusSession);
+
+  for (const entry of corpusEntries) {
+    notifyTextDocument(corpusSession, 'didOpen', entry.uri, {
+      languageId: 'corex',
+      text: entry.text,
+      version: 1,
+    });
+
+    const diagReport = await requestTextDocument(
+      corpusSession,
+      'diagnostic',
+      entry.uri,
+      {},
+      isDiagnosticReport
+    );
+    expect(diagReport?.kind, `${entry.relLabel} diagnostic kind`).toBe('full');
+    if (diagReport?.kind === 'full') {
+      expect(diagReport.items, `${entry.relLabel} expected 0 diagnostics`).toEqual([]);
+    }
+
+    const semPayload = await requestTextDocument(
+      corpusSession,
+      'semanticTokens/full',
+      entry.uri,
+      {},
+      isSemanticTokensPayload
+    );
+    const rawData = semPayload ? semPayload.data : [];
+    expect(
+      rawData.length > 100 && rawData.length % 5 === 0,
+      `${entry.relLabel} expected non-empty 5-tuple semantic tokens`
+    ).toBe(true);
+    await verifyPhase114gCorpusEntryDetails(corpusSession, entry, decodeSemanticTokens(rawData));
+  }
+
   expect(protocolErrors).toEqual([]);
   await stopLspClient(corpusSession);
 }
@@ -4867,4 +5464,195 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
 
     await assertPhase114fStdlibCorpusClean();
   }, 60_000);
+
+  it('verifies live Stage-0 Phase 11.4g func-cyan custom operators, @attribute(key:) IntelliSense, W0401 unreachable fading, accurate allocator hover summaries, ranged didChange resilience, and stdlib/cx/{path,encoding,color}.cx & core/mem.cx dogfooding', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const schemaPath = path.join(workspaceDir, 'src', 'schema.cx');
+    const mainPath = path.join(workspaceDir, 'src', 'main.cx');
+
+    const schemaSource = [
+      '/# Custom Attribute Schema Fixture for Phase 11.4g Live LSP Verification',
+      '',
+      '/| Declarative route metadata schema for `@my_attr(…)` annotations.',
+      '@attribute_schema(targets: .Function | .Struct) @derive(Copy, Equatable, Debug)',
+      'pub struct MyAttr {',
+      '    /| Maximum retry attempts before aborting the operation.',
+      '    pub max_retries: u32 = 3_u32,',
+      '    /| Telemetry span tag attached to traces.',
+      '    pub span_tag: str = "core",',
+      '    /| Enables strict payload verification when `true`.',
+      '    pub strict_check: bool = false,',
+      '}',
+      '',
+    ].join('\n');
+
+    const mainSource = [
+      '/# Phase 11.4g Live LSP Verification Probe',
+      '',
+      'use ./schema.my_attr;',
+      '',
+      '@compile_assert(@size_of[usize]() >= 4_usize, "32-bit+ pointer target required");',
+      '',
+      '/| Bitflag wrapper exercising custom `|` and `|=` `SEM_TOK_METHOD` (`11`) styling via `merge`.',
+      '@derive(Copy, Equatable, Debug)',
+      'pub struct FlagMask {',
+      '    /| Packed flag bits.',
+      '    pub bits: u32,',
+      '}',
+      '',
+      'impl FlagMask {',
+      '    /| Merges `rhs` over `self` (`self | rhs` and `self |= rhs`).',
+      '    @no_alloc @no_panic',
+      '    pub fn merge(self, rhs: Self, /): Self => Self { bits: self.bits | rhs.bits };',
+      '}',
+      '',
+      '/| Scoped RAII guard exercising `Phase 11.4g` `with` context-manager finalization.',
+      'pub struct CustomGuard {',
+      '    /| Guard payload token.',
+      '    pub token: u32,',
+      '}',
+      '',
+      'impl AutoDrop for CustomGuard {',
+      '    /| Discharges `self` automatically on `with` scope exit.',
+      '    @no_alloc @no_panic',
+      '    pub fn drop(&mut self) {',
+      '        self.token = 0_u32;',
+      '    }',
+      '}',
+      '',
+      '/| Two-cell ring exercising custom `subscript` `[` and `]` `SEM_TOK_METHOD` tokens.',
+      'pub struct RingPair {',
+      '    /| Backing fixed two-element storage.',
+      '    pub slots: [u32; 2],',
+      '}',
+      '',
+      'impl RingPair {',
+      '    /| Indexes `self.slots` by shared or mutable borrow.',
+      '    @no_alloc',
+      '    pub subscript(idx: usize, /): u32 {',
+      '        & => self.slots[idx],',
+      '        &mut => &mut self.slots[idx],',
+      '    }',
+      '}',
+      '',
+      '/| Inline lexical sub-module exercising `SW-047` `[pub] mod Sub { … }`.',
+      'pub mod Sub {',
+      '    /| Returns the constant sub-module base offset.',
+      '    @no_alloc @no_panic',
+      '    pub fn base_offset(): u32 => 7_u32;',
+      '}',
+      '',
+      '/| Route configuration annotated with `@my_attr`.',
+      '@my_attr(max_retries: 5_u32, span_tag: "alpha")',
+      'pub struct RouteCfg {',
+      '    /| Base port number.',
+      '    pub port: u32,',
+      '}',
+      '',
+      '/| Exercises custom operators, `with` guards, `Sub`, and `@my_attr`.',
+      '@my_attr(max_retries: 2_u32, strict_check: true)',
+      'pub fn exercise_phase114g(prim_slice: &[u32], delta_in: i32, /): usize {',
+      '    var mask_acc = FlagMask { bits: 1_u32 } | FlagMask { bits: 2_u32 };',
+      '    mask_acc |= FlagMask { bits: 4_u32 };',
+      '',
+      '    var ring_buf = RingPair { slots: [3_u32, 4_u32] };',
+      '    ring_buf[1_usize] = ring_buf[0_usize] + Sub.base_offset();',
+      '',
+      '    let prim_math: i32 = delta_in + 10_i32 - 2_i32;',
+      '    var prim_quot: u32 = 20_u32 / 4_u32;',
+      '    prim_quot /= 2_u32;',
+      '    var prim_bits: u32 = (1_u32 | 2_u32) + prim_slice[0_usize] + prim_quot;',
+      '    prim_bits |= 8_u32;',
+      '    var guard_sum = prim_bits + mask_acc.bits;',
+      '    with mut guard_slot := (CustomGuard { token: prim_bits }) {',
+      '        guard_slot.token +%= 1_u32;',
+      '        guard_sum +%= guard_slot.token + (RouteCfg { port: 80_u32 }.port);',
+      '    }',
+      '    if prim_math > 0_i32 and prim_math < 100_i32 {',
+      '        guard_sum +%= 1_u32;',
+      '    }',
+      '    return guard_sum as usize;',
+      '}',
+      '',
+    ].join('\n');
+
+    await Promise.all([
+      writeFile(schemaPath, schemaSource, 'utf8'),
+      writeFile(mainPath, mainSource, 'utf8'),
+    ]);
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([workspaceDir]);
+    setWorkspaceConfig({
+      executablePath: getLiveBinaryPath(),
+      'lsp.enable': true,
+      'trace.server': 'verbose',
+    });
+
+    const schemaDoc = openMockDocument({ fsPath: schemaPath, text: schemaSource });
+    const mainDoc = openMockDocument({ fsPath: mainPath, text: mainSource });
+    activate(createMockExtensionContext());
+    await waitUntil(
+      () => {
+        const state = getMockState();
+        const [coll] = state.collections;
+        return (
+          state.statusBarItems[0]?.text === '$(check-all) CoreX' &&
+          coll?.get(schemaDoc.uri)?.length === 0 &&
+          coll?.get(mainDoc.uri)?.length === 0
+        );
+      },
+      'live Phase 11.4g workspace ready with 0 diagnostics',
+      20_000
+    );
+
+    const mockState = getMockState();
+    const { token } = createMockCancelToken();
+    const semProvider = mockState.providers
+      .documentSemanticTokens[0] as SemanticTokensProviderHandle;
+    const hoverProvider = mockState.providers.hover[0] as HoverProviderHandle;
+    const defProvider = mockState.providers.definition[0] as DefinitionProviderHandle;
+    const refProvider = mockState.providers.references[0] as ReferenceProviderHandle;
+    const completionProvider = mockState.providers.completion[0] as CompletionProviderHandle;
+    const renameProvider = mockState.providers.rename[0] as RenameProviderHandle;
+
+    await assertPhase114gCustomOperatorTokensAndDelta(mainDoc, mainSource, semProvider, token);
+    await assertPhase114gAttrKeyIntelliSense(
+      mainDoc,
+      schemaDoc,
+      mainSource,
+      schemaSource,
+      hoverProvider,
+      defProvider,
+      refProvider,
+      completionProvider,
+      renameProvider,
+      token
+    );
+    const fnHover = await hoverProvider.provideHover(
+      mainDoc,
+      findAnchoredPosition(mainSource, 'pub fn exercise_phase114g(', 'exercise_phase114g'),
+      token
+    );
+    assertCleanHoverContractFooter(
+      (fnHover?.contents as MockMarkdownString | undefined)?.value ?? '',
+      'exercise_phase114g'
+    );
+    await assertPhase114gRangedBreakAndRestore(
+      mainDoc,
+      mainSource,
+      semProvider,
+      hoverProvider,
+      defProvider,
+      token
+    );
+    await assertPhase114gUnreachableFading(workspaceDir);
+
+    const traceLog = (mockState.outputChannels[0]?.lines ?? []).join('\n');
+    expect(traceLog).not.toContain('-32603');
+    expect(traceLog).not.toContain('internal compiler error');
+    await deactivate();
+
+    await assertPhase114gStdlibDogfoodCorpus();
+  }, 120_000);
 });
