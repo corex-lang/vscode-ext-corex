@@ -13,6 +13,8 @@ src/
 test/
 
 !assets/icon.png
+!assets/logo-dark.png
+!assets/logo-light.png
 .gitattributes
 .gitignore
 .markdownlint.json

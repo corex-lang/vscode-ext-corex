@@ -46,8 +46,8 @@
         "firstLine": "^#!.*\\bcorex\\b",
         "configuration": "./language-configuration.json",
         "icon": {
-          "dark": "./assets/icon.png",
-          "light": "./assets/icon.png"
+          "dark": "./assets/logo-dark.png",
+          "light": "./assets/logo-light.png"
         }
       }
     ],

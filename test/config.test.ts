@@ -7,6 +7,9 @@
  * Resets all `vscode` host mock state and singleton caches in `afterEach` for hermetic isolation.
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   COREX_CONFIG_SECTION,
@@ -243,5 +246,38 @@ describe('Lazy OutputChannel logger (src/utils/logger.ts)', () => {
 
     logInfo('Reopened after dispose');
     expect(getMockState().outputChannels).toHaveLength(2);
+  });
+});
+
+// ------------- Manifest & Icon Asset Drift Guard --------------
+
+describe('Extension manifest and packaged brand icon assets', () => {
+  it('wires icon.png for Marketplace and logo-dark.png / logo-light.png for .cx file icons and .vscodeignore', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+      contributes?: {
+        languages?: readonly { icon?: { dark?: string; light?: string }; id?: string }[];
+      };
+      icon?: string;
+    };
+    const vscodeIgnore = fs.readFileSync(path.join(repoRoot, '.vscodeignore'), 'utf8');
+
+    expect(pkgJson.icon).toBe('./assets/icon.png');
+    expect(pkgJson.contributes?.languages?.[0]?.id).toBe('corex');
+    expect(pkgJson.contributes?.languages?.[0]?.icon).toEqual({
+      dark: './assets/logo-dark.png',
+      light: './assets/logo-light.png',
+    });
+
+    for (const relAsset of ['assets/icon.png', 'assets/logo-dark.png', 'assets/logo-light.png']) {
+      const assetBytes = fs.readFileSync(path.join(repoRoot, relAsset));
+      // PNG signature (`89 50 4E 47 0D 0A 1A 0A`) + `512x512` `IHDR` dimensions:
+      expect(assetBytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))).toBe(
+        true
+      );
+      expect(assetBytes.readUInt32BE(16)).toBe(512);
+      expect(assetBytes.readUInt32BE(20)).toBe(512);
+      expect(vscodeIgnore).toContain(`!${relAsset}`);
+    }
   });
 });
