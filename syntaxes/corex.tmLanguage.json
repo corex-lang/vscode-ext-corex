@@ -201,6 +201,8 @@
         { "include": "#numbers" },
         { "include": "#functions-and-members" },
         { "include": "#operators" },
+        { "include": "#balanced-parens" },
+        { "include": "#balanced-brackets" },
         { "include": "#punctuation" },
         { "include": "#identifiers" }
       ]
@@ -241,6 +243,7 @@
         "0": { "name": "punctuation.section.brackets.end.corex" }
       },
       "patterns": [
+        { "include": "#types-array-infer-hole" },
         { "include": "#balanced-delimiters" },
         { "include": "#core-rules" }
       ]
@@ -255,9 +258,37 @@
         "0": { "name": "punctuation.section.parens.end.corex" }
       },
       "patterns": [
+        { "include": "#call-arguments-kwargs" },
         { "include": "#balanced-delimiters" },
         { "include": "#core-rules" }
       ]
+    },
+    "call-arguments-kwargs": {
+      "patterns": [
+        {
+          "comment": "Punned same-name keyword call argument foo(loc=) (DR-34 ADR-34A)",
+          "match": "(?<!\\.)\\b(?!(?:true|false|self)\\b)([a-z_][a-z0-9_]*+)(=)(?=[ \\t]*+(?:[,\\)]|$|/[/*]))",
+          "captures": {
+            "1": { "name": "variable.parameter.keyword.punned.corex" },
+            "2": { "name": "punctuation.separator.key-value.punned.corex" }
+          }
+        },
+        {
+          "comment": "Explicit keyword call argument foo(key=val) (DR-34 ADR-34A)",
+          "match": "(?<!\\.)\\b(?!(?:true|false|self)\\b)([a-z_][a-z0-9_]*+)(=)(?![=>])",
+          "captures": {
+            "1": { "name": "variable.parameter.keyword.corex" },
+            "2": { "name": "punctuation.separator.key-value.eq.corex" }
+          }
+        }
+      ]
+    },
+    "types-array-infer-hole": {
+      "comment": "Inferred array length hole [T; _] and [val; _] (DR-34 ADR-34B)",
+      "match": "(?<=;)[ \\t]*(_)(?=[ \\t]*\\])",
+      "captures": {
+        "1": { "name": "storage.type.infer.array-length.corex" }
+      }
     },
     "balanced-braces": {
       "begin": "\\{",
@@ -626,17 +657,17 @@
           }
         },
         {
-          "comment": "DR-29 canonical return docstring entry: /| => description",
-          "match": "\\G ?(=>)(?=[ \\t]|$)",
+          "comment": "Phase 11.4h canonical 1-char return docstring entry: /| = description",
+          "match": "\\G ?(=)(?=[ \\t]|$)",
           "captures": {
             "1": { "name": "keyword.operator.documentation.return.corex" }
           }
         },
         {
-          "comment": "DR-29 retired return docstring sigil: /| -> description",
-          "match": "\\G ?(->)(?=[ \\t]|$)",
+          "comment": "Phase 11.4h retired return docstring sigils: /| => and /| ->",
+          "match": "\\G ?(=>|->)(?=[ \\t]|$)",
           "captures": {
-            "1": { "name": "invalid.deprecated.documentation.retired-arrow.corex" }
+            "1": { "name": "invalid.illegal.documentation.retired-arrow.corex" }
           }
         },
         {
@@ -736,10 +767,27 @@
             { "include": "#comments" },
             { "include": "#strings" },
             {
-              "match": "(?<![A-Za-z0-9_-])([a-z_][a-z0-9_]*)[ \\t]*(:)(?!=)",
+              "comment": "Retired @expect(…, reason: \"…\") colon syntax flagged immediately (DR-34 E0223)",
+              "match": "(?<![A-Za-z0-9_-])([a-z_][a-z0-9_]*+)([ \\t]*+:)(?!:|=)",
               "captures": {
-                "1": { "name": "variable.other.property.corex" },
-                "2": { "name": "punctuation.separator.key-value.corex" }
+                "1": { "name": "variable.parameter.attribute.corex" },
+                "2": { "name": "invalid.illegal.retired-attr-colon.corex" }
+              }
+            },
+            {
+              "comment": "Invalid punning @expect(…, reason=) inside attributes (DR-34 E0265)",
+              "match": "(?<![A-Za-z0-9_-])([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?=[ \\t]*+(?:[,\\)]|$|/[/*]))",
+              "captures": {
+                "1": { "name": "variable.parameter.attribute.corex" },
+                "2": { "name": "invalid.illegal.attr-punning.corex" }
+              }
+            },
+            {
+              "comment": "Canonical @expect(…, reason=\"…\") named argument (DR-34 ADR-34A)",
+              "match": "(?<![A-Za-z0-9_-])([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?![=>])",
+              "captures": {
+                "1": { "name": "variable.parameter.attribute.corex" },
+                "2": { "name": "punctuation.separator.key-value.eq.corex" }
               }
             },
             { "include": "#lint-rule-selectors" },
@@ -757,7 +805,7 @@
           "match": "(@)(Type)\\b",
           "captures": {
             "1": { "name": "punctuation.definition.annotation.corex" },
-            "2": { "name": "storage.type.annotation.corex support.type.builtin.corex" }
+            "2": { "name": "support.type.builtin.corex" }
           }
         },
         {
@@ -765,8 +813,8 @@
           "name": "meta.intrinsic.corex",
           "match": "(@)(align_of|as_bytes|atomic_cmpxchg|atomic_fence|atomic_load|atomic_rmw_add|atomic_rmw_and|atomic_rmw_max|atomic_rmw_min|atomic_rmw_nand|atomic_rmw_or|atomic_rmw_sub|atomic_rmw_xchg|atomic_rmw_xor|atomic_store|bit_cast|black_box|c_import|caller_location|compile_assert|compile_error|ctx_next_rng_seed|default_init|drop_in_place|drop_trace|embed_bytes|field|field_attr_lookup|fmt_write|forget|from_be_bytes|from_bytes|from_le_bytes|has_field|implements|memcpy|memmove|memset|panic|poll_reload|ptr_copy|ptr_copy_nonoverlapping|ptr_eq|ptr_read|ptr_write|simd_add|simd_and|simd_bitmask|simd_eq|simd_gt_s8|simd_load_unaligned|simd_lt_s8|simd_mul|simd_or|simd_reduce_add|simd_rotl|simd_rotr|simd_shl|simd_shl_u8|simd_shr|simd_shr_u8|simd_shuffle|simd_splat|simd_store_unaligned|simd_sub|simd_swizzle|simd_xor|size_of|slice_from_raw_parts|slice_from_raw_parts_mut|sqrt|str_from_utf8_unchecked|sys_exit|sys_mmap|sys_munmap|sys_write|tls_alloc_state|tls_scratch_ptr|to_be_bytes|to_le_bytes|trap|type_info|type_info_id|type_name|variant_extract|variant_field|variant_init|variant_tag|view_bytes|wasm_memory_grow)\\b",
           "captures": {
-            "1": { "name": "punctuation.definition.annotation.corex" },
-            "2": { "name": "storage.type.annotation.corex support.function.builtin.intrinsic.corex" }
+            "1": { "name": "support.function.builtin.intrinsic.corex" },
+            "2": { "name": "support.function.builtin.intrinsic.corex" }
           }
         },
         {
@@ -782,11 +830,30 @@
             "0": { "name": "punctuation.section.parens.end.corex" }
           },
           "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
             {
-              "match": "\\b([a-z_][a-z0-9_]*)[ \\t]*(:)(?!=)",
+              "comment": "Retired @attr(key: val) colon syntax flagged immediately (DR-34 E0223)",
+              "match": "(?<!\\.)\\b([a-z_][a-z0-9_]*+)([ \\t]*+:)(?!:|=)",
               "captures": {
-                "1": { "name": "variable.other.property.corex" },
-                "2": { "name": "punctuation.separator.key-value.corex" }
+                "1": { "name": "variable.parameter.attribute.corex" },
+                "2": { "name": "invalid.illegal.retired-attr-colon.corex" }
+              }
+            },
+            {
+              "comment": "Invalid punning @attr(key=) inside attributes (DR-34 E0265)",
+              "match": "(?<!\\.)\\b([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?=[ \\t]*+(?:[,\\)]|$|/[/*]))",
+              "captures": {
+                "1": { "name": "variable.parameter.attribute.corex" },
+                "2": { "name": "invalid.illegal.attr-punning.corex" }
+              }
+            },
+            {
+              "comment": "Canonical @attr(key=val) named argument (DR-34 ADR-34A)",
+              "match": "(?<!\\.)\\b([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?![=>])",
+              "captures": {
+                "1": { "name": "variable.parameter.attribute.corex" },
+                "2": { "name": "punctuation.separator.key-value.eq.corex" }
               }
             },
             {
@@ -2044,7 +2111,7 @@
           }
         },
         {
-          "comment": "Struct field declaration/initializer and named call argument: key: val",
+          "comment": "Struct field declaration and record initializer: field: val",
           "match": "\\b([a-z_][a-z0-9_]*)[ \\t]*(:)(?!=)",
           "captures": {
             "1": { "name": "variable.other.property.corex" },

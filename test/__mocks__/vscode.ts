@@ -418,7 +418,7 @@ export interface MockColorPresentation {
 
 // --------------------- Host Surface Types ---------------------
 
-/** Mock VS Code output channel recording appended lines for test assertions. */
+/** Mock VS Code output channel and `LogOutputChannel` recording appended lines for test assertions. */
 export interface MockOutputChannel {
   /** Appends raw text without a trailing newline. */
   readonly append: (value: string) => void;
@@ -426,24 +426,36 @@ export interface MockOutputChannel {
   readonly appendLine: (value: string) => void;
   /** Clears recorded output lines. */
   readonly clear: () => void;
+  /** Emits a `LogOutputChannel` debug entry. */
+  readonly debug: (message: string, ...args: unknown[]) => void;
   /** Marks the channel disposed. */
   readonly dispose: () => void;
+  /** Emits a `LogOutputChannel` error entry. */
+  readonly error: (error: string | Error, ...args: unknown[]) => void;
   /** Hides the channel in the UI mock. */
   readonly hide: () => void;
+  /** Emits a `LogOutputChannel` info entry. */
+  readonly info: (message: string, ...args: unknown[]) => void;
   /** Whether `dispose()` has been called. */
   isDisposed: boolean;
-  /** Whether the channel is currently visible. */
-  isShown: boolean;
   /** Last `preserveFocus` boolean passed to `show()`. */
   isLastPreserveFocus?: boolean;
-  /** Optional syntax highlighting language ID passed to `createOutputChannel` (e.g., `'log'`). */
+  /** Whether the channel was created with `{ log: true }` (`LogOutputChannel`). */
+  readonly isLog: boolean;
+  /** Whether the channel is currently visible. */
+  isShown: boolean;
+  /** Optional syntax highlighting language ID (`'log'` for `LogOutputChannel`). */
   readonly languageId?: string;
-  /** Recorded lines written via `appendLine` / `append`. */
+  /** Recorded lines written via `appendLine`, `append`, or `LogOutputChannel` level methods. */
   readonly lines: string[];
   /** Output channel display title (`'CoreX'`). */
   readonly name: string;
   /** Reveals the output channel. */
   readonly show: (isPreservingFocus?: boolean) => void;
+  /** Emits a `LogOutputChannel` trace entry. */
+  readonly trace: (message: string, ...args: unknown[]) => void;
+  /** Emits a `LogOutputChannel` warning entry. */
+  readonly warn: (message: string, ...args: unknown[]) => void;
 }
 
 /** Mock VS Code status-bar item recording Codicon text, color, and visibility. */
@@ -1996,8 +2008,21 @@ export const window = {
   get activeTextEditor(): MockTextEditor | undefined {
     return activeEditorState;
   },
-  createOutputChannel(channelName: string, languageId?: string): MockOutputChannel {
+  createOutputChannel(
+    channelName: string,
+    optionsOrLang?: string | { readonly log?: boolean }
+  ): MockOutputChannel {
     const lines: string[] = [];
+    const isLog = typeof optionsOrLang === 'object' && Boolean(optionsOrLang?.log);
+    let resolvedLang: string | undefined = undefined;
+    if (typeof optionsOrLang === 'string') {
+      resolvedLang = optionsOrLang;
+    } else if (isLog) {
+      resolvedLang = 'log';
+    }
+    function recordLevel(level: string, value: string | Error): void {
+      lines.push(`[${level}] ${value instanceof Error ? (value.stack ?? value.message) : value}`);
+    }
     const channel: MockOutputChannel = {
       append(value: string): void {
         lines.push(value);
@@ -2008,20 +2033,36 @@ export const window = {
       clear(): void {
         lines.length = 0;
       },
+      debug(message: string): void {
+        recordLevel('debug', message);
+      },
       dispose(): void {
         channel.isDisposed = true;
+      },
+      error(errorValue: string | Error): void {
+        recordLevel('error', errorValue);
       },
       hide(): void {
         channel.isShown = false;
       },
+      info(message: string): void {
+        recordLevel('info', message);
+      },
       isDisposed: false,
+      isLog,
       isShown: false,
-      languageId,
+      languageId: resolvedLang,
       lines,
       name: channelName,
       show(isPreservingFocus?: boolean): void {
         channel.isShown = true;
         channel.isLastPreserveFocus = isPreservingFocus;
+      },
+      trace(message: string): void {
+        recordLevel('trace', message);
+      },
+      warn(message: string): void {
+        recordLevel('warn', message);
       },
     };
     outputChannelsState.push(channel);

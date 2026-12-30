@@ -21,6 +21,8 @@ export interface ExtensionConfig {
   readonly executablePath: string;
   /** Policy controlling `--internal-core` flag injection (`corex.internalCore`). */
   readonly internalCore: InternalCoreMode;
+  /** Whether inline `corex lsp` CodeLenses are rendered (`corex.codeLens.enable`). */
+  readonly isCodeLensEnabled: boolean;
   /** Whether the CoreX language extension is enabled (`corex.enable`). */
   readonly isEnabled: boolean;
   /** Whether document formatting via `corex fmt` or `corex lsp` is enabled (`corex.format.enable`). */
@@ -35,6 +37,8 @@ export interface ExtensionConfig {
 
 /** Raw untrusted setting values accepted by `parseExtensionConfig` for deterministic testing. */
 export interface RawExtensionConfigInput {
+  /** Untrusted `corex.codeLens.enable` value. */
+  readonly codeLensEnable?: unknown;
   /** Untrusted `corex.enable` value. */
   readonly enable?: unknown;
   /** Untrusted `corex.executablePath` value. */

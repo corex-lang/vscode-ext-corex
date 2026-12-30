@@ -140,6 +140,8 @@ import type {
 } from '@/types';
 import {
   disposeLogger,
+  formatProcessExitDetail,
+  logDebug,
   logError,
   logInfo,
   logTrace,
@@ -217,11 +219,17 @@ const CMD_FIX_ALL = 'corex.fixAll';
 /** Built-in VS Code command opening the Settings UI filtered by query. */
 const CMD_OPEN_SETTINGS = 'workbench.action.openSettings';
 
+/** Command ID hydrating CodeLens locations and opening VS Code's Peek Locations widget. */
+const CMD_PEEK_LOCATIONS = 'corex.peekLocations';
+
 /** Command ID starting or restarting `corex lsp`. */
 const CMD_RESTART_SERVER = 'corex.restartServer';
 
 /** Command ID running `corex bench` in the integrated terminal. */
 const CMD_RUN_BENCH = 'corex.runBench';
+
+/** Command ID running `corex run` in the integrated terminal. */
+const CMD_RUN_MAIN = 'corex.runMain';
 
 /** Command ID running `corex test` in the integrated terminal. */
 const CMD_RUN_TEST = 'corex.runTest';
@@ -234,6 +242,9 @@ const CMD_SHOW_STATUS_MENU = 'corex.showStatusMenu';
 
 /** Command ID manually stopping `corex lsp`. */
 const CMD_STOP_SERVER = 'corex.stopServer';
+
+/** Command ID toggling `corex.codeLens.enable`. */
+const CMD_TOGGLE_CODE_LENS = 'corex.toggleCodeLens';
 
 /** Command ID toggling `corex.format.enable`. */
 const CMD_TOGGLE_FORMAT = 'corex.toggleFormat';
@@ -354,6 +365,9 @@ let sessionPromise: Promise<LspClientSession | undefined> = Promise.resolve(unde
 
 /** VS Code Problems panel collection for `corex` diagnostics. */
 let diagnosticCollection: DiagnosticCollection | undefined = undefined;
+
+/** Event emitter refreshing inline CodeLenses on config or server changes. */
+let codeLensEmitter: EventEmitter<void> | undefined = undefined;
 
 /** Event emitter refreshing editor inlay hints and semantic tokens on config or server changes. */
 let inlayHintsEmitter: EventEmitter<void> | undefined = undefined;
@@ -804,13 +818,17 @@ function setStatus(icon: StatusIcon, summary: string): void {
     `Inlay Hints: ${config.isInlayHintsEnabled ? 'On' : 'Off'}`,
     CMD_TOGGLE_INLAY_HINTS
   );
+  const codeLensLink = buildCommandLink(
+    `CodeLens: ${config.isCodeLensEnabled ? 'On' : 'Off'}`,
+    CMD_TOGGLE_CODE_LENS
+  );
   const settingsLink = `[${SETTINGS_LABEL}](command:${CMD_OPEN_SETTINGS}?%22${COREX_ID}%22)`;
   const outputLink = buildCommandLink(OUTPUT_LABEL, CMD_SHOW_OUTPUT);
   statusBarItem.tooltip = createHtmlMarkdown(
     [
       `**${COREX_TITLE}**${DOT_SEPARATOR}${summary} <sub>${wrapThemeSpan(`(ext v${extensionVersion})`)}</sub>`,
       `${lspRow}  \n${fmtRow}`,
-      `${inlayLink}${DOT_SEPARATOR}${settingsLink}${DOT_SEPARATOR}${outputLink}`,
+      `${inlayLink}${DOT_SEPARATOR}${codeLensLink}${DOT_SEPARATOR}${settingsLink}${DOT_SEPARATOR}${outputLink}`,
     ].join('\n\n'),
     true
   );
@@ -1520,6 +1538,7 @@ function refreshSiblingDocs(excludedUri?: string): void {
   }
   if (excludedUri === undefined || openDocVersions.size > 1) {
     inlayHintsEmitter?.fire();
+    codeLensEmitter?.fire();
   }
   for (const [uri, version] of openDocVersions) {
     if (uri !== excludedUri) {
@@ -1614,6 +1633,9 @@ function syncFormatProviders(): void {
         ) {
           const { binaryResult, isInternalCore } = resolveToolchain([document.uri.fsPath]);
           if (binaryResult.isFound) {
+            logDebug(
+              `[Formatter] Running CLI fallback (${binaryResult.binaryPath} fmt${isInternalCore ? ` ${INTERNAL_CORE_FLAG}` : ''})`
+            );
             const originalText = document.getText();
             const formattedText = await runCorexFmtCli(
               binaryResult.binaryPath,
@@ -1626,9 +1648,11 @@ function syncFormatProviders(): void {
                 originalText === formattedText
                   ? []
                   : [new TextEdit(fullDocumentRange(document), formattedText)];
+            } else if (!isCanceled(token)) {
+              logWarn(`[Formatter] CLI fallback failed for ${document.uri.fsPath}`);
             }
           } else {
-            logWarn(BINARY_NOT_FOUND_MSG);
+            logWarn(`[Formatter] ${BINARY_NOT_FOUND_MSG}`);
           }
         }
         if (edits !== null && edits.length > 0 && document.eol === EndOfLine.CRLF) {
@@ -1837,7 +1861,11 @@ function registerLspProviders(legend: SemanticTokensLegend): void {
       },
     }),
     languages.registerCodeLensProvider(COREX_SELECTOR, {
+      onDidChangeCodeLenses: codeLensEmitter?.event,
       provideCodeLenses(document, token) {
+        if (!readExtensionConfig().isCodeLensEnabled) {
+          return [];
+        }
         return queryDoc(document, 'codeLens', token, (rawValue) => {
           if (!isArray(rawValue)) {
             return undefined;
@@ -1880,7 +1908,14 @@ function registerLspProviders(legend: SemanticTokensLegend): void {
     languages.registerCompletionItemProvider(
       COREX_SELECTOR,
       {
-        provideCompletionItems(document, position, token) {
+        provideCompletionItems(document, position, token, context) {
+          const lspContext =
+            context === undefined
+              ? undefined
+              : {
+                  triggerCharacter: context.triggerCharacter,
+                  triggerKind: clampNonNegativeInt(context.triggerKind) + 1,
+                };
           return queryDoc(
             document,
             'completion',
@@ -1917,7 +1952,9 @@ function registerLspProviders(legend: SemanticTokensLegend): void {
               }
               return new CompletionList(items, Boolean(rawValue.isIncomplete));
             },
-            { position: toLspPosition(position) }
+            lspContext === undefined
+              ? { position: toLspPosition(position) }
+              : { context: lspContext, position: toLspPosition(position) }
           );
         },
       },
@@ -2119,7 +2156,7 @@ function reportErrorStatus(
   commandArg?: string
 ): void {
   setStatus('error', message);
-  logError(message, error);
+  logError(`[LSP] ${message}`, error);
   if (primaryButton !== undefined && commandId !== undefined) {
     window.showErrorMessage(message, primaryButton, OUTPUT_LABEL).then((choice) => {
       if (choice === primaryButton) {
@@ -2167,7 +2204,7 @@ function reportMissingBinary(
 ): void {
   if (binaryResult.reason === NOT_FOUND_REASON) {
     setStatus('warning', BINARY_NOT_FOUND_MSG);
-    logWarn(BINARY_NOT_FOUND_MSG);
+    logWarn(`[LSP] ${BINARY_NOT_FOUND_MSG}`);
     return;
   }
   const candidate = binaryResult.configuredCandidate || config.executablePath;
@@ -2204,7 +2241,7 @@ function handleUnexpectedServerExit(
   while (crashTimestamps[0] !== undefined && crashTimestamps[0] < now - CRASH_WINDOW_DURATION) {
     crashTimestamps.shift();
   }
-  logError(`${exitCode}/${signal}`);
+  logError(`[LSP] Exited unexpectedly (${formatProcessExitDetail(exitCode, signal)})`);
   if (crashTimestamps.push(now) > MAX_CRASH_RESTARTS) {
     reportErrorStatus('LSP crash', undefined, RESTART_LABEL, CMD_RESTART_SERVER);
     return;
@@ -2218,6 +2255,36 @@ function handleUnexpectedServerExit(
       onRetry();
     }, backoffDelay);
   }
+}
+
+/**
+ * Activates a newly initialized `client`, registers language providers, opens buffered `.cx` tabs, and updates status.
+ *
+ * @param client   Newly initialized `corex lsp` client session.
+ */
+function activateReadyClient(client: LspClientSession): LspClientSession {
+  activeClient = client;
+  const { capabilities, serverInfo } = client.initializeResult;
+  if (lspProviderSubs.length === 0) {
+    const serverLegend = capabilities.semanticTokensProvider?.legend;
+    registerLspProviders(
+      new SemanticTokensLegend(
+        serverLegend ? [...serverLegend.tokenTypes] : [],
+        serverLegend ? [...serverLegend.tokenModifiers] : undefined
+      )
+    );
+  }
+
+  for (const document of workspace.textDocuments) {
+    syncOpenedDoc(document);
+  }
+  inlayHintsEmitter?.fire();
+  codeLensEmitter?.fire();
+
+  const serverVersion = `v${serverInfo?.version || '0.1.0'}`;
+  setStatus('check', serverVersion);
+  logInfo(`[LSP] Ready (${serverVersion}, PID ${client.pid ?? 'unknown'})`);
+  return client;
 }
 
 /**
@@ -2278,7 +2345,9 @@ function reconcileSession(mode: ReconcileMode = 'fresh'): Promise<LspClientSessi
 
     const { binaryPath } = binaryResult;
     setStatus('sync~spin', 'Start…');
-    logInfo(binaryPath);
+    logInfo(
+      `[LSP] Starting ${binaryPath} lsp --stdio${isInternalCore ? ` ${INTERNAL_CORE_FLAG}` : ''}`
+    );
 
     try {
       const client = await startLspClient({
@@ -2290,9 +2359,13 @@ function reconcileSession(mode: ReconcileMode = 'fresh'): Promise<LspClientSessi
             handleUnexpectedServerExit(client, exitCode, signal, () => {
               reconcileSession('keep');
             });
+          } else {
+            logInfo(`[LSP] Stopped (${formatProcessExitDetail(exitCode, signal)})`);
           }
         },
-        onProtocolError: logWarn,
+        onProtocolError: (summary, detail) => {
+          logWarn(`[LSP] ${summary}`, detail);
+        },
         onPublishDiagnostics: (params: LspPublishDiagnosticsParams) => {
           if (activeClient === client) {
             const canonicalUri = Uri.parse(params.uri).toString();
@@ -2307,7 +2380,9 @@ function reconcileSession(mode: ReconcileMode = 'fresh'): Promise<LspClientSessi
             }
           }
         },
-        onStderr: logInfo,
+        onStderr: (stderrLine) => {
+          logInfo(`[LSP] ${stderrLine}`);
+        },
         onTrace: logTrace,
         traceMode: config.traceServer,
         workspaceFolders,
@@ -2318,27 +2393,7 @@ function reconcileSession(mode: ReconcileMode = 'fresh'): Promise<LspClientSessi
         return undefined;
       }
 
-      activeClient = client;
-      const { capabilities, serverInfo } = client.initializeResult;
-      if (lspProviderSubs.length === 0) {
-        const serverLegend = capabilities.semanticTokensProvider?.legend;
-        registerLspProviders(
-          new SemanticTokensLegend(
-            serverLegend ? [...serverLegend.tokenTypes] : [],
-            serverLegend ? [...serverLegend.tokenModifiers] : undefined
-          )
-        );
-      }
-
-      for (const document of workspace.textDocuments) {
-        syncOpenedDoc(document);
-      }
-      inlayHintsEmitter?.fire();
-
-      const serverVersion = `v${serverInfo?.version || '0.1.0'}`;
-      setStatus('check', serverVersion);
-      logInfo(serverVersion);
-      return client;
+      return activateReadyClient(client);
     } catch (error: unknown) {
       if (!isStale()) {
         reportErrorStatus('LSP fail', error);
@@ -2468,6 +2523,15 @@ function toggleInlayHintsCommand(): Thenable<void> {
   );
 }
 
+/** Toggles `corex.codeLens.enable` in global user settings. */
+function toggleCodeLensCommand(): Thenable<void> {
+  return getCorexWorkspaceConfig().update(
+    'codeLens.enable',
+    !readExtensionConfig().isCodeLensEnabled,
+    true
+  );
+}
+
 /** Toggles `corex.format.enable` in global user settings. */
 function toggleFormatCommand(): Thenable<void> {
   return getCorexWorkspaceConfig().update(
@@ -2516,6 +2580,11 @@ function showStatusMenuCommand(): Thenable<unknown> {
       action: toggleInlayHintsCommand,
       description: config.isInlayHintsEnabled ? 'On' : 'Off',
       label: '$(eye) Toggle Inlay Hints',
+    },
+    {
+      action: toggleCodeLensCommand,
+      description: config.isCodeLensEnabled ? 'On' : 'Off',
+      label: '$(references) Toggle CodeLens',
     },
     {
       action: toggleFormatCommand,
@@ -2576,14 +2645,46 @@ function quoteShellArg(arg: string, isCmdShell: boolean, isPowerShell: boolean):
 }
 
 /**
- * Dispatches `corex test` or `corex bench` inside a reused `CoreX` integrated terminal.
+ * Hydrates raw JSON CodeLens arguments into `vscode` instances and opens the inline Peek Locations widget.
  *
- * @param subcommand   CLI subcommand (`'test'` or `'bench'`).
+ * @param rawUri         Target `file:` URI string or `Uri` instance.
+ * @param rawPosition    0-based `{ line, character }` anchor coordinate.
+ * @param rawLocations   Raw `LspLocation[]` array to display in the peek view.
+ */
+function peekLocationsCommand(
+  rawUri?: unknown,
+  rawPosition?: unknown,
+  rawLocations?: unknown
+): Thenable<unknown> | undefined {
+  let targetUri: Uri | undefined = undefined;
+  if (isStr(rawUri)) {
+    if (isValidUri(rawUri)) {
+      targetUri = Uri.parse(rawUri);
+    }
+  } else if (rawUri !== undefined && rawUri !== null && isStr((rawUri as Uri).scheme)) {
+    targetUri = rawUri as Uri;
+  }
+  if (targetUri === undefined || getValidFileUri(targetUri) === undefined) {
+    return undefined;
+  }
+  return commands.executeCommand(
+    'editor.action.peekLocations',
+    targetUri,
+    toVsPosition(isRecord(rawPosition) ? (rawPosition as Partial<LspPosition>) : undefined),
+    mapLocationList(rawLocations) ?? [],
+    'peek'
+  );
+}
+
+/**
+ * Dispatches `corex run`, `corex test`, or `corex bench` inside a reused `CoreX` integrated terminal.
+ *
+ * @param subcommand   CLI subcommand (`'bench'`, `'run'`, or `'test'`).
  * @param rawUri       Optional target `file:` URI string or `Uri` object from CodeLens.
  * @param rawFilter    Optional test or benchmark name filter from CodeLens.
  */
 function dispatchCorexSubcommand(
-  subcommand: 'bench' | 'test',
+  subcommand: 'bench' | 'run' | 'test',
   rawUri?: unknown,
   rawFilter?: unknown
 ): void {
@@ -2656,6 +2757,7 @@ export function activate(context: ExtensionContext): void {
   ).extension?.packageJSON?.version;
   extensionVersion = isStr(rawVersion) && rawVersion.length > 0 ? rawVersion : '1.0.0';
   diagnosticCollection = languages.createDiagnosticCollection(COREX_ID);
+  codeLensEmitter = new EventEmitter<void>();
   inlayHintsEmitter = new EventEmitter<void>();
   const watcher = workspace.createFileSystemWatcher(`**/{*.cx,${COREX_TOML},${COREX_ID}.lock}`);
 
@@ -2665,8 +2767,13 @@ export function activate(context: ExtensionContext): void {
     commands.registerCommand(CMD_STOP_SERVER, stopServerCommand),
     commands.registerCommand(CMD_SHOW_STATUS_MENU, showStatusMenuCommand),
     commands.registerCommand(CMD_TOGGLE_INLAY_HINTS, toggleInlayHintsCommand),
+    commands.registerCommand(CMD_TOGGLE_CODE_LENS, toggleCodeLensCommand),
     commands.registerCommand(CMD_TOGGLE_FORMAT, toggleFormatCommand),
     commands.registerCommand(CMD_FIX_ALL, runFixAllCommand),
+    commands.registerCommand(CMD_PEEK_LOCATIONS, peekLocationsCommand),
+    commands.registerCommand(CMD_RUN_MAIN, (rawUri?: unknown) => {
+      dispatchCorexSubcommand('run', rawUri);
+    }),
     commands.registerCommand(CMD_RUN_TEST, (rawUri?: unknown, rawFilter?: unknown) => {
       dispatchCorexSubcommand('test', rawUri, rawFilter);
     }),
@@ -2758,6 +2865,9 @@ export function activate(context: ExtensionContext): void {
           }
           syncFormatProviders();
           inlayHintsEmitter?.fire();
+          if (previousConfig.isCodeLensEnabled !== nextConfig.isCodeLensEnabled) {
+            codeLensEmitter?.fire();
+          }
           if (lastStatusState !== undefined && nextConfig.isEnabled) {
             setStatus(lastStatusState[0], lastStatusState[1]);
           }
@@ -2798,12 +2908,14 @@ export async function deactivate(): Promise<void> {
   mutedDimDecoration?.dispose();
   runnerTerminal?.dispose();
   statusBarItem?.dispose();
+  codeLensEmitter?.dispose();
   inlayHintsEmitter?.dispose();
   diagnosticCollection?.dispose();
   stripGuideDecoration = undefined;
   mutedDimDecoration = undefined;
   runnerTerminal = undefined;
   statusBarItem = undefined;
+  codeLensEmitter = undefined;
   inlayHintsEmitter = undefined;
   diagnosticCollection = undefined;
   lastStatusState = undefined;

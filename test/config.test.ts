@@ -24,7 +24,9 @@ import {
 import type { ExtensionConfig } from '@/types';
 import {
   disposeLogger,
+  formatProcessExitDetail,
   getOutputChannel,
+  logDebug,
   logError,
   logInfo,
   logTrace,
@@ -83,7 +85,9 @@ describe('Configuration enum guards and parseExtensionConfig', () => {
     expect(COREX_CONFIG_SECTION).toBe('corex');
     expect(parseExtensionConfig({})).toEqual(DEFAULT_EXTENSION_CONFIG);
 
+    expect(DEFAULT_EXTENSION_CONFIG.isCodeLensEnabled).toBe(true);
     const customConfig = parseExtensionConfig({
+      codeLensEnable: false,
       enable: false,
       executablePath: '/usr/local/bin/corex',
       formatEnable: false,
@@ -95,6 +99,7 @@ describe('Configuration enum guards and parseExtensionConfig', () => {
     expect(customConfig).toEqual({
       executablePath: '/usr/local/bin/corex',
       internalCore: 'always',
+      isCodeLensEnabled: false,
       isEnabled: false,
       isFormatEnabled: false,
       isInlayHintsEnabled: true,
@@ -105,6 +110,7 @@ describe('Configuration enum guards and parseExtensionConfig', () => {
 
   it('falls back safely when untrusted config fields carry wrong runtime types', () => {
     const sanitized = parseExtensionConfig({
+      codeLensEnable: 'false',
       enable: 'false',
       executablePath: 999,
       formatEnable: 0,
@@ -122,6 +128,7 @@ describe('Configuration enum guards and parseExtensionConfig', () => {
 describe('readExtensionConfig, invalidateConfigCache, and hasServerRestartConfigChange', () => {
   it('caches workspace settings until invalidateConfigCache is called', () => {
     setWorkspaceConfig({
+      'codeLens.enable': false,
       executablePath: '/opt/corex',
       'format.enable': false,
       'inlayHints.enable': true,
@@ -134,6 +141,7 @@ describe('readExtensionConfig, invalidateConfigCache, and hasServerRestartConfig
     expect(firstSnapshot).toEqual({
       executablePath: '/opt/corex',
       internalCore: 'never',
+      isCodeLensEnabled: false,
       isEnabled: true,
       isFormatEnabled: false,
       isInlayHintsEnabled: true,
@@ -168,7 +176,12 @@ describe('readExtensionConfig, invalidateConfigCache, and hasServerRestartConfig
     expect(
       hasServerRestartConfigChange(
         baseCfg,
-        buildConfig({ isFormatEnabled: false, isInlayHintsEnabled: true, traceServer: 'verbose' })
+        buildConfig({
+          isCodeLensEnabled: false,
+          isFormatEnabled: false,
+          isInlayHintsEnabled: true,
+          traceServer: 'verbose',
+        })
       )
     ).toBe(false);
 
@@ -194,6 +207,7 @@ describe('Lazy OutputChannel logger (src/utils/logger.ts)', () => {
     const channel = getOutputChannel();
     expect(getMockState().outputChannels).toHaveLength(1);
     expect(channel.name).toBe('CoreX');
+    expect(getMockState().outputChannels[0]?.isLog).toBe(true);
     expect(getMockState().outputChannels[0]?.languageId).toBe('log');
     expect(getOutputChannel()).toBe(channel);
 
@@ -205,22 +219,52 @@ describe('Lazy OutputChannel logger (src/utils/logger.ts)', () => {
     expect(getMockState().outputChannels[0]?.isLastPreserveFocus).toBe(false);
   });
 
-  it('formats info, warning, error, and JSON-RPC trace lines with monochrome Unicode glyphs', () => {
+  it('formats info, warning, error, debug, and JSON-RPC trace lines on native LogOutputChannel without manual timestamps', () => {
     logInfo('Language server initialized');
     logWarn('Slow workspace scan', 'took 120 ms');
     logError('Handshake failed', new Error('broken pipe'));
+    logDebug('Formatter CLI probe');
     logTrace('send', 'textDocument/hover (3)', '{"id":3}');
     logTrace('receive', 'initialized');
 
     const recordedLines = getMockState().outputChannels[0]?.lines ?? [];
-    expect(recordedLines).toHaveLength(5);
-    expect(recordedLines[0]).toContain('• Language server initialized');
-    expect(recordedLines[1]).toContain('⚠ Slow workspace scan\ntook 120 ms');
-    expect(recordedLines[2]).toContain('✗ Handshake failed\n');
+    expect(recordedLines).toHaveLength(6);
+    expect(recordedLines[0]).toBe('[info] • Language server initialized');
+    expect(recordedLines[0]).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
+    expect(recordedLines[1]).toBe('[warn] ⚠ Slow workspace scan\ntook 120 ms');
+    expect(recordedLines[2]).toContain('[error] ✗ Handshake failed\n');
     expect(recordedLines[2]).toContain('broken pipe');
-    expect(recordedLines[3]).toContain('▸ -> textDocument/hover (3)\n{"id":3}');
-    expect(recordedLines[4]).toContain('▸ <- initialized');
-    expect(recordedLines[4]).not.toContain('\n');
+    expect(recordedLines[3]).toBe('[debug] • Formatter CLI probe');
+    expect(recordedLines[4]).toBe('[trace] ▸ -> textDocument/hover (3)\n{"id":3}');
+    expect(recordedLines[5]).toBe('[trace] ▸ <- initialized');
+    expect(recordedLines[5]).not.toContain('\n');
+  });
+
+  it('decodes Windows NTSTATUS codes, -1/0xFFFFFFFF panics, and POSIX signals in formatProcessExitDetail', () => {
+    expect(formatProcessExitDetail(0, null)).toBe('code 0');
+    expect(formatProcessExitDetail(1, null)).toBe('code 1');
+    expect(formatProcessExitDetail(-1, null)).toBe('code -1 (0xFFFFFFFF: unhandled error / panic)');
+    expect(formatProcessExitDetail(0xff_ff_ff_ff, null)).toBe(
+      'code -1 (0xFFFFFFFF: unhandled error / panic)'
+    );
+    expect(formatProcessExitDetail(-1_073_741_819, null)).toBe(
+      'code -1073741819 (0xC0000005 STATUS_ACCESS_VIOLATION)'
+    );
+    expect(formatProcessExitDetail(0xc0_00_00_05, null)).toBe(
+      'code 3221225477 (0xC0000005 STATUS_ACCESS_VIOLATION)'
+    );
+    expect(formatProcessExitDetail(-1_073_741_571, null)).toBe(
+      'code -1073741571 (0xC00000FD STATUS_STACK_OVERFLOW)'
+    );
+    expect(formatProcessExitDetail(0xc0_00_04_09, null)).toBe(
+      'code 3221226505 (0xC0000409 STATUS_STACK_BUFFER_OVERRUN)'
+    );
+    expect(formatProcessExitDetail(0xc0_00_03_74, null)).toBe(
+      'code 3221226356 (0xC0000374 STATUS_HEAP_CORRUPTION)'
+    );
+    expect(formatProcessExitDetail(null, 'SIGSEGV')).toBe('signal SIGSEGV (segmentation fault)');
+    expect(formatProcessExitDetail(null, 'SIGKILL')).toBe('signal SIGKILL (killed)');
+    expect(formatProcessExitDetail(null, null)).toBe('unknown exit reason');
   });
 
   it('truncates oversized error details (4096) and trace payloads (16384) with single Unicode ellipsis …', () => {

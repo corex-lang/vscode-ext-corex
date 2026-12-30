@@ -21,8 +21,9 @@ import type {
 
 // ---------------------------------------- TYPES ----------------------------------------
 
-/** Compact positional configuration tuple `[enable, lsp, fmt, hints, execPath, internalCore, trace]`. */
+/** Compact positional configuration tuple `[enable, lsp, fmt, hints, codeLens, execPath, internalCore, trace]`. */
 export type ExtensionConfigTuple = readonly [
+  boolean,
   boolean,
   boolean,
   boolean,
@@ -34,10 +35,10 @@ export type ExtensionConfigTuple = readonly [
 
 // --------------------------------------- CONSTS ----------------------------------------
 
-/** Ordered `corex.*` setting keys corresponding to `ExtensionConfigTuple` indices `0..6`. */
+/** Ordered `corex.*` setting keys corresponding to `ExtensionConfigTuple` indices `0..7`. */
 export const CFG_KEYS = splitCsv(
-  'enable,lsp.enable,format.enable,inlayHints.enable,executablePath,internalCore,trace.server'
-) as [string, string, string, string, string, string, string];
+  'enable,lsp.enable,format.enable,inlayHints.enable,codeLens.enable,executablePath,internalCore,trace.server'
+) as [string, string, string, string, string, string, string, string];
 
 // -------------------------------------- INTERNALS --------------------------------------
 
@@ -61,13 +62,14 @@ function buildEnumGuard<T extends string>(csv: string): (value: unknown) => valu
  */
 function tupleToConfig(tuple: ExtensionConfigTuple): ExtensionConfig {
   return {
-    executablePath: tuple[4],
-    internalCore: tuple[5],
+    executablePath: tuple[5],
+    internalCore: tuple[6],
+    isCodeLensEnabled: tuple[4],
     isEnabled: tuple[0],
     isFormatEnabled: tuple[2],
     isInlayHintsEnabled: tuple[3],
     isLspEnabled: tuple[1],
-    traceServer: tuple[6],
+    traceServer: tuple[7],
   };
 }
 
@@ -80,9 +82,9 @@ export const isInternalCoreMode = buildEnumGuard<InternalCoreMode>('always,auto,
 export const isTraceServerMode = buildEnumGuard<TraceServerMode>(`messages,${OFF_WORD},verbose`);
 
 /**
- * Normalizes a 7-element untrusted setting array into an `ExtensionConfigTuple`.
+ * Normalizes an 8-element untrusted setting array into an `ExtensionConfigTuple`.
  *
- * @param vals   Raw `[enable, lsp, fmt, hints, execPath, internalCore, trace]` values.
+ * @param vals   Raw `[enable, lsp, fmt, hints, codeLens, execPath, internalCore, trace]` values.
  */
 function parseCfgVals(vals: readonly unknown[]): ExtensionConfigTuple {
   return [
@@ -90,9 +92,10 @@ function parseCfgVals(vals: readonly unknown[]): ExtensionConfigTuple {
     vals[1] !== false,
     vals[2] !== false,
     vals[3] === true,
-    isStr(vals[4]) ? vals[4] : '',
-    isInternalCoreMode(vals[5]) ? vals[5] : 'auto',
-    isTraceServerMode(vals[6]) ? vals[6] : OFF_WORD,
+    vals[4] !== false,
+    isStr(vals[5]) ? vals[5] : '',
+    isInternalCoreMode(vals[6]) ? vals[6] : 'auto',
+    isTraceServerMode(vals[7]) ? vals[7] : OFF_WORD,
   ];
 }
 
@@ -108,6 +111,7 @@ export function parseExtensionConfig(rawInput: RawExtensionConfigInput): Extensi
       rawInput.lspEnable,
       rawInput.formatEnable,
       rawInput.inlayHintsEnable,
+      rawInput.codeLensEnable,
       rawInput.executablePath,
       rawInput.internalCore,
       rawInput.traceServer,
@@ -154,7 +158,7 @@ export function hasServerRestartConfigChange(
   nextConfig: ExtensionConfig
 ): boolean {
   for (const key of splitCsv(
-    `${CFG_KEYS[4]},internalCore,isEnabled,isLspEnabled`
+    `${CFG_KEYS[5]},internalCore,isEnabled,isLspEnabled`
   ) as readonly (keyof ExtensionConfig)[]) {
     if (prevConfig[key] !== nextConfig[key]) {
       return true;

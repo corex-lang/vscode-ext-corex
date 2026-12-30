@@ -134,11 +134,13 @@ interface DefinitionProviderHandle {
 
 /** Structural shape of a registered `CodeLensProvider` in `vscode` mock. */
 interface CodeLensProviderHandle {
-  /** Queries inline test and benchmark `CodeLens` items for `document`. */
+  /** Event fired when CodeLenses should be refreshed by the editor host. */
+  readonly onDidChangeCodeLenses?: (listener: () => unknown) => MockDisposable;
+  /** Queries inline test, benchmark, entrypoint, and trait `CodeLens` items for `document`. */
   readonly provideCodeLenses: (
     document: MockTextDocument,
     token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
-  ) => Promise<MockCodeLens[] | null>;
+  ) => Promise<MockCodeLens[] | null> | MockCodeLens[];
 }
 
 /** Structural shape of a registered `DocumentColorProvider` in `vscode` mock. */
@@ -162,7 +164,8 @@ interface CompletionProviderHandle {
   readonly provideCompletionItems: (
     document: MockTextDocument,
     position: { readonly character: number; readonly line: number },
-    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+    token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown },
+    context?: { readonly triggerCharacter?: string; readonly triggerKind: number }
   ) => Promise<MockCompletionList | null>;
 }
 
@@ -724,11 +727,11 @@ async function assertPhase114cStructuredHoverAndSigHelp(
   }
 
   const expectedBullets = [
-    '- `T` – Target decoded element type.',
-    '- `ALIGN` – Guaranteed pointer alignment in bytes.',
-    '- `input_buf` – Raw input slice without leading whitespace.',
-    '- `mut_out` – Destination slot updated in place.',
-    '- `radix_base` – Positional numeric base in `2..=36`.',
+    '- `T` · Target decoded element type.',
+    '- `ALIGN` · Guaranteed pointer alignment in bytes.',
+    '- `input_buf` · Raw input slice without leading whitespace.',
+    '- `mut_out` · Destination slot updated in place.',
+    '- `radix_base` · Positional numeric base in `2..=36`.',
     '- Decoded element when a record header is present.',
     '`EmptyInput`](file:///',
     '`Io.PermissionDenied`](file:///',
@@ -741,7 +744,7 @@ async function assertPhase114cStructuredHoverAndSigHelp(
     expect(parseHoverMd).toContain(bullet);
   }
 
-  const namedArgCallPos = findAnchoredPosition(mainSource, 'radix_base: 16_u32', 'radix_base');
+  const namedArgCallPos = findAnchoredPosition(mainSource, 'radix_base=16_u32', 'radix_base');
   const namedArgHover = await hoverProvider.provideHover(mainDoc, namedArgCallPos, token);
   expect((namedArgHover?.contents as MockMarkdownString | undefined)?.value || '').toContain(
     'Positional numeric base in `2..=36`.'
@@ -929,7 +932,7 @@ async function assertPhase114cSnippetCompletionsAndAutoImport(
   expect(
     (retComp ? retComp.items : []).some(
       (item) =>
-        item.label === '=>' && item.filterText === '=' && item.insertText instanceof SnippetString
+        item.label === '=' && item.filterText === '=' && item.insertText instanceof SnippetString
     )
   ).toBe(true);
 
@@ -1553,15 +1556,15 @@ async function assertPhase114gAttrKeyCompletion(
   completionProvider: CompletionProviderHandle,
   token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
 ): Promise<void> {
-  const attrTarget = '@my_attr(max_retries: 5_u32, span_tag: "alpha")';
-  const attrReplacement = '@my_attr(max_retries: 5_u32, )';
+  const attrTarget = '@my_attr(max_retries=5_u32, span_tag="alpha")';
+  const attrReplacement = '@my_attr(max_retries=5_u32, )';
   const attrRange = findSubstringRange(mainSource, attrTarget);
   changeMockDocument(mainDoc, attrReplacement, attrRange);
   const compList = await completionProvider.provideCompletionItems(
     mainDoc,
     new Position(
       attrRange.start.line,
-      attrRange.start.character + '@my_attr(max_retries: 5_u32, '.length
+      attrRange.start.character + '@my_attr(max_retries=5_u32, '.length
     ),
     token
   );
@@ -1571,12 +1574,12 @@ async function assertPhase114gAttrKeyCompletion(
   expect(compItems.some((item) => item.label === 'max_retries')).toBe(false);
   expect(spanTagItem).toBeDefined();
   expect(spanTagItem?.detail).toContain('str = "core"');
-  expect(spanTagItem?.insertText).toBe('span_tag: ');
+  expect(spanTagItem?.insertText).toEqual(new SnippetString('span_tag=$0'));
   const spanDoc = spanTagItem?.documentation;
   const spanDocText = typeof spanDoc === 'string' ? spanDoc : (spanDoc?.value ?? '');
   expect(spanDocText).toContain('Telemetry span tag attached to traces.');
   expect(strictCheckItem?.detail).toContain('bool = false');
-  expect(strictCheckItem?.insertText).toBe('strict_check: ');
+  expect(strictCheckItem?.insertText).toEqual(new SnippetString('strict_check=$0'));
 
   changeMockDocument(
     mainDoc,
@@ -1596,7 +1599,7 @@ async function assertPhase114gAttrKeyCompletion(
 }
 
 /**
- * Verifies `@my_attr(key: …)` hover, `F12` definition, references, `Ctrl+Space` completion, and `F2` rename.
+ * Verifies `@my_attr(key=…)` hover, `F12` definition, references, `Ctrl+Space` completion, and `F2` rename.
  */
 async function assertPhase114gAttrKeyIntelliSense(
   mainDoc: MockTextDocument,
@@ -1612,7 +1615,7 @@ async function assertPhase114gAttrKeyIntelliSense(
 ): Promise<void> {
   const retriesArgPos = findAnchoredPosition(
     mainSource,
-    '@my_attr(max_retries: 5_u32',
+    '@my_attr(max_retries=5_u32',
     'max_retries'
   );
   const schemaFieldLine = findSubstringRange(schemaSource, 'pub max_retries: u32 = 3_u32,').start
@@ -1799,11 +1802,7 @@ async function assertPhase114gRangedBreakAndRestore(
       '@compile_assert(@size_of[usize]() >= 4_usize, "32-bit+ pointer target required");',
       '@compile_assert(,);',
     ],
-    [
-      '@my_attr(key: …)',
-      '@my_attr(max_retries: 5_u32, span_tag: "alpha")',
-      '@my_attr(max_retries: )',
-    ],
+    ['@my_attr(key=…)', '@my_attr(max_retries=5_u32, span_tag="alpha")', '@my_attr(max_retries=)'],
   ];
 
   for (const [label, originalSlice, brokenSlice] of rangedMutations) {
@@ -2014,6 +2013,492 @@ async function assertPhase114gStdlibDogfoodCorpus(): Promise<void> {
 
   expect(protocolErrors).toEqual([]);
   await stopLspClient(corpusSession);
+}
+
+/**
+ * Verifies `corex.peekLocations` hydration and `corex.runMain` integrated terminal dispatch.
+ */
+async function assertPhase114hPeekAndRunMain(
+  mainDoc: MockTextDocument,
+  mainUriStr: string,
+  implUriStr: string
+): Promise<void> {
+  const mockState = getMockState();
+  const { token } = createMockCancelToken();
+  const [codeLensProvider] = mockState.providers.codeLens as readonly CodeLensProviderHandle[];
+  if (codeLensProvider === undefined) {
+    throw new Error('Expected registered CodeLensProvider.');
+  }
+
+  const activeLenses = await codeLensProvider.provideCodeLenses(mainDoc, token);
+  const [firstLens, secondLens] = activeLenses || [];
+  expect(firstLens?.command?.title).toBe('1 implementation');
+  expect(secondLens?.command?.title).toBe('$(play) Run');
+
+  await commands.executeCommand('corex.peekLocations', ...(firstLens?.command?.arguments || []));
+  const peekCall = mockState.executedCommands.find(
+    (call) => call.command === 'editor.action.peekLocations'
+  );
+  if (peekCall === undefined) {
+    throw new Error('Expected editor.action.peekLocations invocation.');
+  }
+  expect((peekCall.args[0] as MockUri).toString()).toBe(mainUriStr);
+  expect(peekCall.args[1]).toEqual(new Position(0, 10));
+  const hydratedLocs = peekCall.args[2] as readonly MockLocation[];
+  expect(hydratedLocs).toHaveLength(1);
+  expect(hydratedLocs[0]?.uri.toString()).toBe(implUriStr);
+  expect(hydratedLocs[0]?.range).toEqual(new Range(0, 11, 0, 16));
+  expect(peekCall.args[3]).toBe('peek');
+
+  await commands.executeCommand('corex.peekLocations', 'untitled:Scratch-1', {
+    character: 0,
+    line: 0,
+  });
+  expect(
+    mockState.executedCommands.filter((call) => call.command === 'editor.action.peekLocations')
+  ).toHaveLength(1);
+
+  setMockShellPath('/bin/bash');
+  await commands.executeCommand('corex.runMain', mainUriStr);
+  const [firstTerm] = mockState.terminals;
+  expect(firstTerm ? firstTerm.sentTexts[0] : '').toBe(
+    `'${process.execPath}' run '${Uri.parse(mainUriStr).fsPath}'`
+  );
+}
+
+/**
+ * Verifies `corex.toggleCodeLens` hot-reload without server restart and `'='` trigger forwarding.
+ */
+async function assertPhase114hToggleAndTrigger(mainDoc: MockTextDocument): Promise<void> {
+  const mockState = getMockState();
+  const { token } = createMockCancelToken();
+  const [codeLensProvider] = mockState.providers.codeLens as readonly CodeLensProviderHandle[];
+  const [completionProvider] = mockState.providers
+    .completion as readonly CompletionProviderHandle[];
+  if (codeLensProvider === undefined || completionProvider === undefined) {
+    throw new Error('Expected registered CodeLensProvider and CompletionItemProvider.');
+  }
+
+  let codeLensChangeCount = 0;
+  codeLensProvider.onDidChangeCodeLenses?.(() => {
+    codeLensChangeCount += 1;
+  });
+
+  const [logChannel] = mockState.outputChannels;
+  const outputLinesBeforeToggle = logChannel ? logChannel.lines.length : 0;
+  await commands.executeCommand('corex.toggleCodeLens');
+  expect(codeLensChangeCount).toBeGreaterThanOrEqual(1);
+  expect(await codeLensProvider.provideCodeLenses(mainDoc, token)).toEqual([]);
+  expect(logChannel ? logChannel.lines.length : 0).toBe(outputLinesBeforeToggle);
+
+  const eqAutoList = await completionProvider.provideCompletionItems(
+    mainDoc,
+    new Position(1, 10),
+    token,
+    { triggerCharacter: '=', triggerKind: 1 }
+  );
+  expect(eqAutoList ? eqAutoList.items : []).toEqual([]);
+  const manualList = await completionProvider.provideCompletionItems(
+    mainDoc,
+    new Position(1, 10),
+    token,
+    { triggerKind: 0 }
+  );
+  expect((manualList ? manualList.items : []).map((item) => item.label)).toEqual(['manual_ok']);
+}
+
+/**
+ * Extracts hover Markdown string from a `MockHover` response.
+ *
+ * @param hoverResult   Hover card returned by `provideHover`.
+ */
+function readMockHoverMarkdown(hoverResult: MockHover | null): string {
+  const contents = hoverResult?.contents as MockMarkdownString | string | undefined;
+  if (contents === undefined) {
+    return '';
+  }
+  return typeof contents === 'string' ? contents : contents.value;
+}
+
+/**
+ * Verifies Phase 11.4h func-cyan `@intrinsics`, suppressed `=` operator tokens on `key=`, `[T; _]` hole hovers, and dual `key=` pun hover/definition.
+ *
+ * @param mainDoc         Open `main.cx` mock document.
+ * @param mainSource      Full `main.cx` UTF-16 source text.
+ * @param semProvider     Registered semantic tokens provider handle.
+ * @param hoverProvider   Registered hover provider handle.
+ * @param defProvider     Registered definition provider handle.
+ * @param token           Mock cancellation token.
+ */
+async function assertPhase114hSemTokensAndHoleHovers(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  semProvider: SemanticTokensProviderHandle,
+  hoverProvider: HoverProviderHandle,
+  defProvider: DefinitionProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const fullSem = await semProvider.provideDocumentSemanticTokens(mainDoc, token);
+  expect(fullSem).not.toBeNull();
+  const decoded = decodeSemanticTokens(fullSem ? fullSem.data : new Uint32Array());
+
+  // [1] Callable `@intrinsics` emit `SEM_TOK_FUNCTION` (`10`), while `@repr` / `@derive` emit `SEM_TOK_DECORATOR` (`19`):
+  expect(
+    findDecodedSemanticToken(decoded, mainSource, '@size_of[AlignedSlot]()', '@', 10)
+  ).toBeDefined();
+  expect(
+    findDecodedSemanticToken(decoded, mainSource, '@size_of[AlignedSlot]()', 'size_of', 10)
+  ).toBeDefined();
+  expect(
+    findDecodedSemanticToken(decoded, mainSource, '@repr(C, align=.CacheLine', 'repr', 19)
+  ).toBeDefined();
+  expect(
+    findDecodedSemanticToken(decoded, mainSource, '@derive(Copy, Equatable)', 'derive', 19)
+  ).toBeDefined();
+
+  // [2] `=` in both `scale=3_u32` and punned `loc=` must NOT emit `SEM_TOK_OPERATOR` (`18`):
+  const punCallRange = findSubstringRange(mainSource, 'trace_step(scale=3_u32, loc=)');
+  const holeCallRange = findSubstringRange(mainSource, 'f"{trace_step(loc=)}"');
+  for (const tokenEntry of decoded) {
+    if (
+      tokenEntry.line === punCallRange.start.line &&
+      tokenEntry.startChar >= punCallRange.start.character &&
+      tokenEntry.startChar < punCallRange.end.character
+    ) {
+      expect(tokenEntry.tokenType).not.toBe(18);
+    }
+    if (
+      tokenEntry.line === holeCallRange.start.line &&
+      tokenEntry.startChar >= holeCallRange.start.character + 'f"{'.length &&
+      tokenEntry.startChar < holeCallRange.end.character - '}"'.length
+    ) {
+      expect(tokenEntry.tokenType).not.toBe(18);
+    }
+  }
+
+  // [3] `[T; _]`, `[_; 8]`, and `[0_u8; _]` underscore hover cards display concrete inferred lengths and types:
+  const lutHoleRange = findSubstringRange(mainSource, ': [u32; _] =');
+  const elemHoleRange = findSubstringRange(mainSource, ': [_; 8] =');
+  const repeatHoleRange = findSubstringRange(mainSource, '= [0_u8; _];');
+  const punKeyPos = new Position(
+    punCallRange.start.line,
+    punCallRange.start.character + 'trace_step(scale=3_u32, '.length + 1
+  );
+  const punEqPos = new Position(
+    punCallRange.start.line,
+    punCallRange.start.character + 'trace_step(scale=3_u32, loc'.length
+  );
+
+  const [lutHoleHover, elemHoleHover, repeatHoleHover, punDualHover, punKeyDef, punEqDef] =
+    await Promise.all([
+      hoverProvider.provideHover(
+        mainDoc,
+        new Position(lutHoleRange.start.line, lutHoleRange.start.character + ': [u32; '.length),
+        token
+      ),
+      hoverProvider.provideHover(
+        mainDoc,
+        new Position(elemHoleRange.start.line, elemHoleRange.start.character + ': ['.length),
+        token
+      ),
+      hoverProvider.provideHover(
+        mainDoc,
+        new Position(
+          repeatHoleRange.start.line,
+          repeatHoleRange.start.character + '= [0_u8; '.length
+        ),
+        token
+      ),
+      hoverProvider.provideHover(mainDoc, punKeyPos, token),
+      defProvider.provideDefinition(mainDoc, punKeyPos, token),
+      defProvider.provideDefinition(mainDoc, punEqPos, token),
+    ]);
+
+  const lutHoverMd = readMockHoverMarkdown(lutHoleHover);
+  expect(lutHoverMd).toContain('_ = 3_usize');
+  expect(lutHoverMd).toContain('Inferred array type: `[u32; 3]`');
+
+  const elemHoverMd = readMockHoverMarkdown(elemHoleHover);
+  expect(elemHoverMd).toContain('_ = u8');
+  expect(elemHoverMd).toContain('Inferred type: `u8`');
+
+  const repeatHoverMd = readMockHoverMarkdown(repeatHoleHover);
+  expect(repeatHoverMd).toContain('_ = 8_usize');
+  expect(repeatHoverMd).toContain('Inferred array type: `[u8; 8]`');
+
+  // [4] Unified dual hover & split `F12` definition on `loc=` pun (`key` -> caller local, `=` -> callee parameter):
+  const punDualMd = readMockHoverMarkdown(punDualHover);
+  expect(punDualMd).toContain('// parameter\nloc: u32');
+  expect(punDualMd).toContain('// local\nlet loc: u32');
+  expect(punDualMd).toContain('Caller site tag.');
+
+  const localDeclLine = findSubstringRange(mainSource, 'let loc: u32 = 12;').start.line;
+  const paramDeclLine = findSubstringRange(mainSource, 'pub fn trace_step(').start.line;
+  const keyDefList = punKeyDef as readonly MockLocation[] | null;
+  const eqDefList = punEqDef as readonly MockLocation[] | null;
+  expect(keyDefList ? keyDefList[0]?.range.start.line : -1).toBe(localDeclLine);
+  expect(eqDefList ? eqDefList[0]?.range.start.line : -1).toBe(paramDeclLine);
+}
+
+/**
+ * Verifies 100% built-in `@attribute` (`BUILTIN_ATTRIBUTE_SPECS_MAP`) key and atom hover cards on `@repr`.
+ *
+ * @param mainDoc         Open `main.cx` mock document.
+ * @param mainSource      Full `main.cx` UTF-16 source text.
+ * @param hoverProvider   Registered hover provider handle.
+ * @param token           Mock cancellation token.
+ */
+async function assertPhase114hBuiltinAttrHover(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  hoverProvider: HoverProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const reprLineRange = findSubstringRange(mainSource, '@repr(C, align=.CacheLine, zero_pad=true)');
+  const [cAtomHover, alignKeyHover, cacheLineHover, zeroPadKeyHover] = await Promise.all([
+    hoverProvider.provideHover(
+      mainDoc,
+      new Position(reprLineRange.start.line, reprLineRange.start.character + '@repr('.length),
+      token
+    ),
+    hoverProvider.provideHover(
+      mainDoc,
+      new Position(reprLineRange.start.line, reprLineRange.start.character + '@repr(C, al'.length),
+      token
+    ),
+    hoverProvider.provideHover(
+      mainDoc,
+      new Position(
+        reprLineRange.start.line,
+        reprLineRange.start.character + '@repr(C, align=.Ca'.length
+      ),
+      token
+    ),
+    hoverProvider.provideHover(
+      mainDoc,
+      new Position(
+        reprLineRange.start.line,
+        reprLineRange.start.character + '@repr(C, align=.CacheLine, ze'.length
+      ),
+      token
+    ),
+  ]);
+
+  expect(readMockHoverMarkdown(cAtomHover)).toContain('@repr(C)');
+  expect(readMockHoverMarkdown(alignKeyHover)).toContain('align: usize | .CacheLine');
+  expect(readMockHoverMarkdown(cacheLineHover)).toContain('.CacheLine');
+  expect(readMockHoverMarkdown(zeroPadKeyHover)).toContain('zero_pad: bool = false');
+}
+
+/**
+ * Verifies built-in `@repr` & `@derive` key/atom completions (`Ctrl+Space` and `'='` trigger).
+ *
+ * @param mainDoc              Open `main.cx` mock document.
+ * @param mainSource           Full `main.cx` UTF-16 source text.
+ * @param completionProvider   Registered completion provider handle.
+ * @param token                Mock cancellation token.
+ */
+async function assertPhase114hBuiltinAttrCompletions(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  completionProvider: CompletionProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const reprLineRange = findSubstringRange(mainSource, '@repr(C, align=.CacheLine, zero_pad=true)');
+
+  // [1] `@repr(C, )` suggests remaining keys (`align=$0`, `packed=$0`, `zero_pad=$0`) while omitting `C`:
+  const reprKeyProbe = '@repr(C, )';
+  changeMockDocument(mainDoc, reprKeyProbe, reprLineRange);
+  const reprKeyComp = await completionProvider.provideCompletionItems(
+    mainDoc,
+    new Position(reprLineRange.start.line, reprLineRange.start.character + '@repr(C, '.length),
+    token
+  );
+  const reprItems = reprKeyComp ? reprKeyComp.items : [];
+  const reprLabels = new Set<string>();
+  let hasAlignSnippet = false;
+  for (const compItem of reprItems) {
+    reprLabels.add(compItem.label);
+    if (
+      compItem.label === 'align' &&
+      compItem.insertText instanceof SnippetString &&
+      compItem.insertText.value === 'align=$0'
+    ) {
+      hasAlignSnippet = true;
+    }
+  }
+  expect(hasAlignSnippet).toBe(true);
+  expect(reprLabels.has('packed')).toBe(true);
+  expect(reprLabels.has('zero_pad')).toBe(true);
+  expect(reprLabels.has('C')).toBe(false);
+
+  // [2] `@repr(C, align=)` triggered by `'='` suggests `.CacheLine`:
+  const reprValProbe = '@repr(C, align=)';
+  changeMockDocument(
+    mainDoc,
+    reprValProbe,
+    new Range(
+      reprLineRange.start.line,
+      reprLineRange.start.character,
+      reprLineRange.start.line,
+      reprLineRange.start.character + reprKeyProbe.length
+    )
+  );
+  const reprValComp = await completionProvider.provideCompletionItems(
+    mainDoc,
+    new Position(
+      reprLineRange.start.line,
+      reprLineRange.start.character + '@repr(C, align='.length
+    ),
+    token,
+    { triggerCharacter: '=', triggerKind: 1 }
+  );
+  const alignAtomItems = reprValComp ? reprValComp.items : [];
+  const alignAtomLabels = new Set<string>();
+  for (const compItem of alignAtomItems) {
+    alignAtomLabels.add(compItem.label);
+  }
+  expect(alignAtomLabels.has('.CacheLine')).toBe(true);
+
+  changeMockDocument(
+    mainDoc,
+    '@repr(C, align=.CacheLine, zero_pad=true)',
+    new Range(
+      reprLineRange.start.line,
+      reprLineRange.start.character,
+      reprLineRange.start.line,
+      reprLineRange.start.character + reprValProbe.length
+    )
+  );
+
+  // [3] `@derive(Copy, )` suggests remaining built-in traits (`Debug`, `Hash`) while omitting `Copy`:
+  const deriveRange = findSubstringRange(mainSource, '@derive(Copy, Equatable)');
+  const deriveProbe = '@derive(Copy, )';
+  changeMockDocument(mainDoc, deriveProbe, deriveRange);
+  const deriveLabels = await collectCompletionLabelsAt(
+    mainDoc,
+    completionProvider,
+    deriveRange.start.line,
+    deriveRange.start.character + '@derive(Copy, '.length,
+    token
+  );
+  expect(deriveLabels.has('Debug')).toBe(true);
+  expect(deriveLabels.has('Hash')).toBe(true);
+  expect(deriveLabels.has('Copy')).toBe(false);
+
+  changeMockDocument(
+    mainDoc,
+    '@derive(Copy, Equatable)',
+    new Range(
+      deriveRange.start.line,
+      deriveRange.start.character,
+      deriveRange.start.line,
+      deriveRange.start.character + deriveProbe.length
+    )
+  );
+  expect(mainDoc.getText()).toBe(mainSource);
+  await waitUntil(
+    () => readMainMockDiagnostics(mainDoc).length === 0,
+    'clean diagnostics after restoring Phase 11.4h built-in attribute probes'
+  );
+}
+
+/**
+ * Verifies live Codicon `$(play)` test/bench/entrypoint CodeLenses and cross-file `trait` implementation count CodeLens.
+ *
+ * @param mainDoc            Open `main.cx` mock document.
+ * @param codeLensProvider   Registered `CodeLensProvider` handle.
+ * @param token              Mock cancellation token.
+ */
+async function assertPhase114hCodiconCodeLenses(
+  mainDoc: MockTextDocument,
+  codeLensProvider: CodeLensProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  const lenses = (await codeLensProvider.provideCodeLenses(mainDoc, token)) ?? [];
+  const commandByTitle = new Map<string, string>();
+  for (const lensEntry of lenses) {
+    const lensTitle = lensEntry.command?.title;
+    const lensCmd = lensEntry.command?.command;
+    if (lensTitle !== undefined && lensCmd !== undefined) {
+      commandByTitle.set(lensTitle, lensCmd);
+    }
+  }
+  expect(commandByTitle.get('$(play) Run all tests')).toBe('corex.runTest');
+  expect(commandByTitle.get('2 implementations')).toBe('corex.peekLocations');
+  expect(commandByTitle.get('$(play) Run')).toBe('corex.runMain');
+  expect(commandByTitle.get('$(play) Run test')).toBe('corex.runTest');
+  expect(commandByTitle.get('$(play) Run bench')).toBe('corex.runBench');
+}
+
+/**
+ * Verifies bidirectional `F2` rename expansion and contraction across `key=` punned call sites and `f"…"` holes.
+ *
+ * @param mainDoc          Open `main.cx` mock document.
+ * @param mainSource       Full `main.cx` UTF-16 source text.
+ * @param renameProvider   Registered `RenameProvider` handle.
+ * @param token            Mock cancellation token.
+ */
+async function assertPhase114hPunBidirectionalRename(
+  mainDoc: MockTextDocument,
+  mainSource: string,
+  renameProvider: RenameProviderHandle,
+  token: { readonly isCancellationRequested: boolean; readonly onCancellationRequested: unknown }
+): Promise<void> {
+  // [1] Renaming caller local `let loc` -> `origin_loc` expands `trace_step(scale=3_u32, loc=)` -> `loc=origin_loc`:
+  const localLocPos = findAnchoredPosition(mainSource, 'let loc: u32 = 12;', 'loc');
+  const localPrep = await renameProvider.prepareRename(mainDoc, localLocPos, token);
+  expect(localPrep?.placeholder).toBe('loc');
+  const localWsEdit = await renameProvider.provideRenameEdits(
+    mainDoc,
+    localLocPos,
+    'origin_loc',
+    token
+  );
+  let hasExpandedLocalPun = false;
+  for (const editEntry of localWsEdit?.get(mainDoc.uri) ?? []) {
+    if (
+      editEntry.newText === 'origin_loc' &&
+      editEntry.range.start.line === editEntry.range.end.line &&
+      editEntry.range.start.character === editEntry.range.end.character
+    ) {
+      hasExpandedLocalPun = true;
+    }
+  }
+  expect(hasExpandedLocalPun).toBe(true);
+
+  // [2] Renaming directly on `=` of punned `trace_step(scale=3_u32, loc=)` -> `call_site` expands AST & `f"…"` puns:
+  const punCallRange = findSubstringRange(mainSource, 'trace_step(scale=3_u32, loc=)');
+  const punEqPos = new Position(
+    punCallRange.start.line,
+    punCallRange.start.character + 'trace_step(scale=3_u32, loc'.length
+  );
+  const eqPrep = await renameProvider.prepareRename(mainDoc, punEqPos, token);
+  expect(eqPrep?.placeholder).toBe('loc');
+  const paramWsEdit = await renameProvider.provideRenameEdits(
+    mainDoc,
+    punEqPos,
+    'call_site',
+    token
+  );
+  let expandedParamPunCount = 0;
+  for (const editEntry of paramWsEdit?.get(mainDoc.uri) ?? []) {
+    if (editEntry.newText === 'call_site=loc') {
+      expandedParamPunCount += 1;
+    }
+  }
+  expect(expandedParamPunCount).toBe(2);
+
+  // [3] Renaming `alt_loc` -> `loc` in `trace_step(scale=1_u32, loc=alt_loc)` contracts `alt_loc` to `""` (`loc=`):
+  const altLocPos = findAnchoredPosition(mainSource, 'let alt_loc: u32 = 5;', 'alt_loc');
+  const contractWsEdit = await renameProvider.provideRenameEdits(mainDoc, altLocPos, 'loc', token);
+  let hasContractedToPun = false;
+  for (const editEntry of contractWsEdit?.get(mainDoc.uri) ?? []) {
+    if (editEntry.newText === '') {
+      hasContractedToPun = true;
+    }
+  }
+  expect(hasContractedToPun).toBe(true);
 }
 
 // ---------------------------------------- MAIN -----------------------------------------
@@ -2571,10 +3056,13 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
 
     const mockState = getMockState();
     expect(mockState.commands.has('corex.fixAll')).toBe(true);
+    expect(mockState.commands.has('corex.peekLocations')).toBe(true);
     expect(mockState.commands.has('corex.restartServer')).toBe(true);
+    expect(mockState.commands.has('corex.runMain')).toBe(true);
     expect(mockState.commands.has('corex.showOutputChannel')).toBe(true);
     expect(mockState.commands.has('corex.showStatusMenu')).toBe(true);
     expect(mockState.commands.has('corex.stopServer')).toBe(true);
+    expect(mockState.commands.has('corex.toggleCodeLens')).toBe(true);
     expect(mockState.commands.has('corex.toggleFormat')).toBe(true);
     expect(mockState.commands.has('corex.toggleInlayHints')).toBe(true);
     const readyTip = readTooltipValue(mockState.statusBarItems[0]?.tooltip);
@@ -2669,6 +3157,9 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
 
     await commands.executeCommand('corex.toggleInlayHints');
     expect(readTooltipValue(mockState.statusBarItems[0]?.tooltip)).toContain('Inlay Hints: On');
+    expect(readTooltipValue(mockState.statusBarItems[0]?.tooltip)).toContain('CodeLens: On');
+    await commands.executeCommand('corex.toggleCodeLens');
+    expect(readTooltipValue(mockState.statusBarItems[0]?.tooltip)).toContain('CodeLens: Off');
 
     const [activeStatusBar] = mockState.statusBarItems;
     const [activeCollection] = mockState.collections;
@@ -3594,7 +4085,7 @@ describe('Extension host lifecycle (src/extension.ts via vscode mock)', () => {
     const workspaceDir = await makeTempWorkspace();
     const escPath = path.join(workspaceDir, 'src', 'main.cx');
     const escSrc = [
-      '@deprecated(since: "0.2.0", reason: "use modern")',
+      '@deprecated(since="0.2.0", reason="use modern")',
       'pub fn old_panic_fn(left_val: i32, right_val: i32): i32 {',
       String.raw`    let s = "lambda \u{03BB} space \u{2004}";`,
       '    _ = s;',
@@ -3908,7 +4399,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     changeMockDocument(
       fixesDoc,
       [
-        '@expect(single-char-ident, non-upper-hex-literal, reason: "RFC wire mask")',
+        '@expect(single-char-ident, non-upper-hex-literal, reason="RFC wire mask")',
         'pub fn verify_quick_fixes(): u32 {',
         '    let c = 0xDEAD_BEEF_u32;',
         '    return c ^ (c >> 16_u32);',
@@ -3939,7 +4430,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     changeMockDocument(
       fixesDoc,
       [
-        '@expect(single-char-ident, reason: "RFC wire mask")',
+        '@expect(single-char-ident, reason="RFC wire mask")',
         'pub fn verify_quick_fixes(): u32 {',
         '    let c = 0xDEAD_BEEF_u32;',
         '    return c ^ (c >> 16_u32);',
@@ -4335,11 +4826,11 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       'use cx/cli;',
       '',
       '/| Minimal CLI configuration struct.',
-      '@cli_command(name: "probe", version: "0.0.1")',
+      '@cli_command(name="probe", version="0.0.1")',
       '@derive(Copy, Equatable, Clone, Debug, Default, Serialize, Deserialize, Arbitrary)',
       'pub struct ProbeArgs {',
       '    /| Verbose output toggle.',
-      '    @flag(short: \'v\', long: "verbose")',
+      '    @flag(short=\'v\', long="verbose")',
       '    pub is_verbose: bool = false,',
       '}',
       '',
@@ -4395,9 +4886,11 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
         lens.command?.title,
       ])
     ).toEqual([
-      [21, 'corex.runTest', '▸ Run test'],
-      [27, 'corex.runTest', '▸ Run test'],
-      [32, 'corex.runBench', '▸ Run bench'],
+      [0, 'corex.runTest', '$(play) Run all tests'],
+      [7, 'corex.runMain', '$(play) Run'],
+      [21, 'corex.runTest', '$(play) Run test'],
+      [27, 'corex.runTest', '$(play) Run test'],
+      [32, 'corex.runBench', '$(play) Run bench'],
     ]);
 
     const [symProvider] = getMockState().providers
@@ -4450,11 +4943,98 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       };
     }[];
     expect(lenses.map((lens) => [lens.command?.command, lens.command?.title])).toEqual([
-      ['corex.runTest', '▸ Run test'],
-      ['corex.runTest', '▸ Run test'],
-      ['corex.runBench', '▸ Run bench'],
+      ['corex.runTest', '$(play) Run all tests'],
+      ['corex.runMain', '$(play) Run'],
+      ['corex.runTest', '$(play) Run test'],
+      ['corex.runTest', '$(play) Run test'],
+      ['corex.runBench', '$(play) Run bench'],
     ]);
   }, 45_000);
+
+  it('hydrates corex.peekLocations arguments, dispatches corex.runMain, forwards = completion trigger context, and gates provideCodeLenses on corex.codeLens.enable', async () => {
+    const mockDir = await mkdtemp(path.join(tmpdir(), 'corex-phase114h-codelens-'));
+    createdTempDirs.push(mockDir);
+    await mkdir(path.join(mockDir, 'src'), { recursive: true });
+    const mainPath = path.join(mockDir, 'src', 'main.cx');
+    const implPath = path.join(mockDir, 'src', 'impls.cx');
+    const mainUriStr = Uri.file(mainPath).toString();
+    const implUriStr = Uri.file(implPath).toString();
+    const sampleText = 'pub trait Marker {}\npub fn main() {}\n';
+    await writeFile(mainPath, sampleText, 'utf8');
+    await writeFile(implPath, 'pub struct ImplA {}\n', 'utf8');
+
+    const mockServerScript = [
+      'let buf = Buffer.alloc(0);',
+      'let lastCompletionContext = null;',
+      'function send(msg) {',
+      '  const body = JSON.stringify(msg);',
+      String.raw`  process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\r\n\r\n" + body);`,
+      '}',
+      'process.stdin.on("data", (chunk) => {',
+      '  buf = Buffer.concat([buf, chunk]);',
+      '  while (true) {',
+      String.raw`    const sep = buf.indexOf("\r\n\r\n");`,
+      '    if (sep < 0) break;',
+      String.raw`    const match = /content-length:\s*(\d+)/i.exec(buf.subarray(0, sep).toString("utf8"));`,
+      '    if (!match) break;',
+      '    const len = Number(match[1]);',
+      '    if (buf.length < sep + 4 + len) break;',
+      '    const msg = JSON.parse(buf.subarray(sep + 4, sep + 4 + len).toString("utf8"));',
+      '    buf = buf.subarray(sep + 4 + len);',
+      '    if (msg.method === "initialize") {',
+      '      send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { codeLensProvider: {} } } });',
+      '    } else if (msg.method === "textDocument/codeLens") {',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        id: msg.id,',
+      '        result: [',
+      '          {',
+      '            range: { start: { line: 0, character: 0 }, end: { line: 0, character: 16 } },',
+      '            command: {',
+      '              title: "1 implementation",',
+      '              command: "corex.peekLocations",',
+      `              arguments: [${JSON.stringify(mainUriStr)}, { line: 0, character: 10 }, [{ uri: ${JSON.stringify(implUriStr)}, range: { start: { line: 0, character: 11 }, end: { line: 0, character: 16 } } }]],`,
+      '            },',
+      '          },',
+      '          {',
+      '            range: { start: { line: 1, character: 0 }, end: { line: 1, character: 13 } },',
+      '            command: { title: "$(play) Run", command: "corex.runMain", arguments: [msg.params.textDocument.uri] },',
+      '          },',
+      '        ],',
+      '      });',
+      '    } else if (msg.method === "textDocument/completion") {',
+      '      lastCompletionContext = msg.params.context || null;',
+      '      const isSuppressedEq = lastCompletionContext && lastCompletionContext.triggerKind === 2 && lastCompletionContext.triggerCharacter === "=";',
+      '      send({',
+      '        jsonrpc: "2.0",',
+      '        id: msg.id,',
+      '        result: { isIncomplete: false, items: isSuppressedEq ? [] : [{ label: "manual_ok", kind: 6 }] },',
+      '      });',
+      '    } else if (msg.method === "shutdown") {',
+      '      send({ jsonrpc: "2.0", id: msg.id, result: null });',
+      '    } else if (msg.method === "exit") {',
+      '      process.exit(0);',
+      '    }',
+      '  }',
+      '});',
+    ].join('\n');
+    await writeFile(path.join(mockDir, 'lsp'), mockServerScript, 'utf8');
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([mockDir]);
+    setWorkspaceConfig({ executablePath: process.execPath, 'lsp.enable': true });
+    const mainDoc = openMockDocument({ fsPath: mainPath, text: sampleText });
+    openMockTextEditor(mainDoc);
+
+    activate(createMockExtensionContext());
+    await waitUntil(
+      () => getMockState().statusBarItems[0]?.text === '$(check-all) CoreX',
+      'Phase 11.4h mock CodeLens LSP ready'
+    );
+
+    await assertPhase114hPeekAndRunMain(mainDoc, mainUriStr, implUriStr);
+    await assertPhase114hToggleAndTrigger(mainDoc);
+  });
 
   it('dispatches corex.runTest and corex.runBench in a reused integrated terminal across shells and gates untrusted workspaces', async () => {
     const workspaceDir = await makeTempWorkspace();
@@ -5223,7 +5803,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '/| : input_buf: Raw input slice without leading whitespace.',
       '/| : mut_out: Destination slot updated in place.',
       '/| : radix_base: Positional numeric base in `2..=36`.',
-      '/| => Decoded element when a record header is present.',
+      '/| = Decoded element when a record header is present.',
       '/| ! EmptyInput: `input_buf` had zero length.',
       '/| ! Io.PermissionDenied: Underlying stream lacked read access.',
       '/| ! Overflow: Magnitude exceeded target bounds.',
@@ -5257,7 +5837,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '    let bonus: u32 = codec.flag_weight(CodecFlag.Strict);',
       '    slot.* +%= bonus;',
       '    return unsafe {',
-      '        parse_record[u32, 4_usize](buf, slot, radix_base: 16_u32)',
+      '        parse_record[u32, 4_usize](buf, slot, radix_base=16_u32)',
       '    };',
       '}',
       '',
@@ -5474,7 +6054,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '/# Custom Attribute Schema Fixture for Phase 11.4g Live LSP Verification',
       '',
       '/| Declarative route metadata schema for `@my_attr(…)` annotations.',
-      '@attribute_schema(targets: .Function | .Struct) @derive(Copy, Equatable, Debug)',
+      '@attribute_schema(targets=.Function | .Struct) @derive(Copy, Equatable, Debug)',
       'pub struct MyAttr {',
       '    /| Maximum retry attempts before aborting the operation.',
       '    pub max_retries: u32 = 3_u32,',
@@ -5543,14 +6123,14 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '}',
       '',
       '/| Route configuration annotated with `@my_attr`.',
-      '@my_attr(max_retries: 5_u32, span_tag: "alpha")',
+      '@my_attr(max_retries=5_u32, span_tag="alpha")',
       'pub struct RouteCfg {',
       '    /| Base port number.',
       '    pub port: u32,',
       '}',
       '',
       '/| Exercises custom operators, `with` guards, `Sub`, and `@my_attr`.',
-      '@my_attr(max_retries: 2_u32, strict_check: true)',
+      '@my_attr(max_retries=2_u32, strict_check=true)',
       'pub fn exercise_phase114g(prim_slice: &[u32], delta_in: i32, /): usize {',
       '    var mask_acc = FlagMask { bits: 1_u32 } | FlagMask { bits: 2_u32 };',
       '    mask_acc |= FlagMask { bits: 4_u32 };',
@@ -5655,4 +6235,172 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
 
     await assertPhase114gStdlibDogfoodCorpus();
   }, 120_000);
+
+  it('verifies live Stage-0 Phase 11.4h DR-34 key=val & key= punning, [T; _] hover, func-cyan @intrinsics, 100% @attribute key/atom hover+completion, Codicon CodeLenses, and F2 pun rename', async () => {
+    const workspaceDir = await makeTempWorkspace();
+    const extraImplPath = path.join(workspaceDir, 'src', 'extra_impl.cx');
+    const mainPath = path.join(workspaceDir, 'src', 'main.cx');
+
+    const extraImplSource = [
+      '/# Sibling Trait Implementation Fixture for Phase 11.4h Live CodeLens Verification',
+      '',
+      'use ./main.Measurable;',
+      '',
+      '// ---------------------------------------- TYPES ----------------------------------------',
+      '',
+      '/| Secondary implementor discovered across workspace modules.',
+      'pub struct RemoteMeter {',
+      '    /| Base reading.',
+      '    pub reading: u32,',
+      '}',
+      '',
+      '// ------------------------------------- PUBLIC API --------------------------------------',
+      '',
+      'impl Measurable for RemoteMeter {',
+      '    /| Returns the remote meter reading.',
+      '    pub fn measure(&self): u32 => self.reading;',
+      '}',
+      '',
+    ].join('\n');
+
+    const mainSource = [
+      '/# Phase 11.4h (`DR-34`) Live Stage-0 LSP Verification Probe',
+      '',
+      'pub use ./extra_impl.RemoteMeter;',
+      '',
+      '// ---------------------------------------- TYPES ----------------------------------------',
+      '',
+      '/| Trait exercising cross-file `2 implementations` Codicon-paired CodeLens.',
+      'pub trait Measurable {',
+      '    /| Computes a 32-bit metric.',
+      '    fn measure(&self): u32;',
+      '}',
+      '',
+      '/| Cache-line aligned record exercising `BUILTIN_ATTRIBUTE_SPECS_MAP` key/atom hover & completion.',
+      '@repr(C, align=.CacheLine, zero_pad=true)',
+      '@derive(Copy, Equatable)',
+      'pub struct AlignedSlot {',
+      '    /| Slot value.',
+      '    pub word: u32,',
+      '}',
+      '',
+      '// --------------------------------------- CONSTS ----------------------------------------',
+      '',
+      '/| Lookup table exercising `[u32; _]` inferred-length hover (`_ = 3_usize`).',
+      'pub const SAMPLE_LUT: [u32; _] = [10_u32, 20_u32, 30_u32];',
+      '',
+      '// ------------------------------------- PUBLIC API --------------------------------------',
+      '',
+      'impl Measurable for AlignedSlot {',
+      '    /| Returns the aligned slot word.',
+      '    pub fn measure(&self): u32 => self.word;',
+      '}',
+      '',
+      '/| Scales `loc` for `key=val` and postfix `key=` punning verification.',
+      '/|',
+      '/| : scale: Multiplicative weight.',
+      '/| : loc: Caller site tag.',
+      '/| = Weighted step score.',
+      'pub fn trace_step(*, scale: u32 = 2_u32, loc: u32): u32 => loc * scale;',
+      '',
+      '/| Formats punned `trace_step(loc=)` inside an `f"…"` interpolation hole.',
+      'pub comptime fn render_hole(loc: u32, /): str => f"{trace_step(loc=)}";',
+      '',
+      '/| Exercises `[_; 8] = [0_u8; _]`, func-cyan `@size_of`, and `alt_loc` pun contraction.',
+      'pub fn probe_alt_contraction(): usize {',
+      '    let zero_buf: [_; 8] = [0_u8; _];',
+      '    let alt_loc: u32 = 5;',
+      '    let step_val: u32 = trace_step(scale=1_u32, loc=alt_loc);',
+      '    return @size_of[AlignedSlot]() + zero_buf.len() + (step_val as usize);',
+      '}',
+      '',
+      '// ---------------------------------------- MAIN -----------------------------------------',
+      '',
+      '/| Executable entrypoint surfacing `$(play) Run` CodeLens.',
+      'pub fn main(): i32 {',
+      '    let loc: u32 = 12;',
+      '    let direct_val: u32 = trace_step(scale=3_u32, loc=);',
+      '    let hole_str: str = comptime render_hole(4_u32);',
+      '    let slot = AlignedSlot { word: SAMPLE_LUT[0] };',
+      '    let remote = RemoteMeter { reading: SAMPLE_LUT[1] };',
+      '    let total = direct_val + slot.measure() + remote.measure() + (hole_str.len() as% u32);',
+      '    return (total as% i32) + (probe_alt_contraction() as% i32);',
+      '}',
+      '',
+      '// ---------------------------------------- TESTS ----------------------------------------',
+      '',
+      'test "dr34 lut length" {',
+      '    @compile_assert(SAMPLE_LUT.len() == 3_usize);',
+      '}',
+      '',
+      'test "dr34 aligned slot size" {',
+      '    @compile_assert(@size_of[AlignedSlot]() >= 64_usize);',
+      '}',
+      '',
+      'bench "dr34 trace step" (bencher: &mut Bencher) {',
+      '    _ = bencher;',
+      '    _ = trace_step(scale=2_u32, loc=1_u32);',
+      '}',
+      '',
+    ].join('\n');
+
+    await Promise.all([
+      writeFile(extraImplPath, extraImplSource, 'utf8'),
+      writeFile(mainPath, mainSource, 'utf8'),
+    ]);
+
+    setWorkspaceTrusted(true);
+    setWorkspaceFolders([workspaceDir]);
+    setWorkspaceConfig({
+      'codeLens.enable': true,
+      executablePath: getLiveBinaryPath(),
+      'lsp.enable': true,
+      'trace.server': 'verbose',
+    });
+
+    const extraImplDoc = openMockDocument({ fsPath: extraImplPath, text: extraImplSource });
+    const mainDoc = openMockDocument({ fsPath: mainPath, text: mainSource });
+    activate(createMockExtensionContext());
+    await waitUntil(
+      () => {
+        const state = getMockState();
+        const [coll] = state.collections;
+        return (
+          state.statusBarItems[0]?.text === '$(check-all) CoreX' &&
+          coll?.get(extraImplDoc.uri)?.length === 0 &&
+          coll?.get(mainDoc.uri)?.length === 0
+        );
+      },
+      'live Phase 11.4h DR-34 workspace ready with 0 diagnostics',
+      20_000
+    );
+
+    const mockState = getMockState();
+    const { token } = createMockCancelToken();
+    const semProvider = mockState.providers
+      .documentSemanticTokens[0] as SemanticTokensProviderHandle;
+    const hoverProvider = mockState.providers.hover[0] as HoverProviderHandle;
+    const defProvider = mockState.providers.definition[0] as DefinitionProviderHandle;
+    const completionProvider = mockState.providers.completion[0] as CompletionProviderHandle;
+    const codeLensProvider = mockState.providers.codeLens[0] as CodeLensProviderHandle;
+    const renameProvider = mockState.providers.rename[0] as RenameProviderHandle;
+
+    await assertPhase114hSemTokensAndHoleHovers(
+      mainDoc,
+      mainSource,
+      semProvider,
+      hoverProvider,
+      defProvider,
+      token
+    );
+    await assertPhase114hBuiltinAttrHover(mainDoc, mainSource, hoverProvider, token);
+    await assertPhase114hBuiltinAttrCompletions(mainDoc, mainSource, completionProvider, token);
+    await assertPhase114hCodiconCodeLenses(mainDoc, codeLensProvider, token);
+    await assertPhase114hPunBidirectionalRename(mainDoc, mainSource, renameProvider, token);
+
+    const traceLog = (mockState.outputChannels[0]?.lines ?? []).join('\n');
+    expect(traceLog).not.toContain('-32603');
+    expect(traceLog).not.toContain('internal compiler error');
+    await deactivate();
+  }, 60_000);
 });

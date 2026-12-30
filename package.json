@@ -111,6 +111,11 @@
             "entity.name.type.enum-member.documentation.corex",
             "variable.other.enummember.corex"
           ],
+          "function.defaultLibrary": [
+            "support.function.builtin.intrinsic.corex",
+            "support.function.corex",
+            "support.function"
+          ],
           "keyword.async": ["keyword.control.async.corex", "keyword.control.corex"],
           "keyword.unsafe": ["storage.modifier.unsafe.corex", "keyword.other.unsafe.corex"],
           "macro.attribute": [
@@ -178,6 +183,11 @@
         "title": "Fix All Safe Issues"
       },
       {
+        "command": "corex.peekLocations",
+        "category": "CoreX",
+        "title": "Peek Locations"
+      },
+      {
         "command": "corex.restartServer",
         "category": "CoreX",
         "title": "Restart Language Server"
@@ -186,6 +196,11 @@
         "command": "corex.runBench",
         "category": "CoreX",
         "title": "Run Benchmark"
+      },
+      {
+        "command": "corex.runMain",
+        "category": "CoreX",
+        "title": "Run"
       },
       {
         "command": "corex.runTest",
@@ -208,6 +223,11 @@
         "title": "Stop Language Server"
       },
       {
+        "command": "corex.toggleCodeLens",
+        "category": "CoreX",
+        "title": "Toggle CodeLens"
+      },
+      {
         "command": "corex.toggleFormat",
         "category": "CoreX",
         "title": "Toggle Formatter"
@@ -221,7 +241,15 @@
     "menus": {
       "commandPalette": [
         {
+          "command": "corex.peekLocations",
+          "when": "false"
+        },
+        {
           "command": "corex.runBench",
+          "when": "false"
+        },
+        {
+          "command": "corex.runMain",
           "when": "false"
         },
         {
@@ -270,6 +298,11 @@
           "type": "boolean",
           "default": false,
           "markdownDescription": "Show `corex lsp` inlay hints for inferred binding types and parameter names."
+        },
+        "corex.codeLens.enable": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show inline `corex lsp` CodeLenses for runnable `test`, `bench`, `main` / `@cli` entrypoints, and `trait` implementations."
         }
       }
     },
