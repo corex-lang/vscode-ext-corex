@@ -267,7 +267,7 @@
       "patterns": [
         {
           "comment": "Punned same-name keyword call argument foo(loc=) (DR-34 ADR-34A)",
-          "match": "(?<!\\.)\\b(?!(?:true|false|self)\\b)([a-z_][a-z0-9_]*+)(=)(?=[ \\t]*+(?:[,\\)]|$|/[/*]))",
+          "match": "(?<!\\.)\\b(?!(?:true|false|self)\\b)([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?=[ \\t]*+(?:[,\\)]|$|/[/*|#]))",
           "captures": {
             "1": { "name": "variable.parameter.keyword.punned.corex" },
             "2": { "name": "punctuation.separator.key-value.punned.corex" }
@@ -275,7 +275,7 @@
         },
         {
           "comment": "Explicit keyword call argument foo(key=val) (DR-34 ADR-34A)",
-          "match": "(?<!\\.)\\b(?!(?:true|false|self)\\b)([a-z_][a-z0-9_]*+)(=)(?![=>])",
+          "match": "(?<!\\.)\\b(?!(?:true|false|self)\\b)([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?![=>])",
           "captures": {
             "1": { "name": "variable.parameter.keyword.corex" },
             "2": { "name": "punctuation.separator.key-value.eq.corex" }
@@ -399,7 +399,7 @@
             "1": { "name": "punctuation.definition.comment.documentation.module.corex" }
           },
           "end": "$",
-          "patterns": [{ "include": "#comment-inline-formatting" }]
+          "patterns": [{ "include": "#doc-inline-prose" }]
         },
         {
           "name": "comment.line.documentation.corex",
@@ -420,11 +420,11 @@
             "1": { "name": "punctuation.definition.comment.documentation.corex" }
           },
           "end": "$",
-          "patterns": [{ "include": "#comment-inline-formatting" }]
+          "patterns": [{ "include": "#doc-inline-prose" }]
         }
       ]
     },
-    "comment-inline-formatting": {
+    "comment-inline-code": {
       "patterns": [
         {
           "begin": "(``)(?=(?>[^`\\r\\n]+|`(?!`))+``)",
@@ -447,7 +447,12 @@
           "endCaptures": {
             "1": { "name": "punctuation.definition.comment.corex" }
           }
-        },
+        }
+      ]
+    },
+    "comment-inline-formatting": {
+      "patterns": [
+        { "include": "#comment-inline-code" },
         {
           "match": "(\\[)([^\\[\\]\\r\\n]++)(\\]\\()([^()\\s\\[\\]\\r\\n]++)(\\))",
           "captures": {
@@ -594,6 +599,102 @@
         }
       ]
     },
+    "doc-math-tex": {
+      "patterns": [
+        {
+          "name": "support.function.math.markdown.corex",
+          "match": "\\\\[A-Za-z]++"
+        },
+        {
+          "name": "constant.character.escape.math.markdown.corex",
+          "match": "\\\\(?:[^A-Za-z\\r\\n]|$)"
+        },
+        {
+          "name": "constant.numeric.math.markdown.corex",
+          "match": "[0-9]++(?:\\.[0-9]++)?"
+        },
+        {
+          "name": "keyword.operator.math.markdown.corex",
+          "match": "[+\\-*/=<>^_~'&!|]++"
+        },
+        {
+          "name": "punctuation.section.math.markdown.corex",
+          "match": "[{}()\\[\\],:;.]"
+        },
+        {
+          "name": "variable.other.math.markdown.corex markup.italic.math.markdown.corex",
+          "match": "[A-Za-z]++"
+        },
+        {
+          "name": "constant.other.math.markdown.corex",
+          "match": "[^\\s$\\\\]++|\\$"
+        }
+      ]
+    },
+    "doc-inline-prose": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.markdown.corex",
+          "match": "\\\\(?:[\\\\`$*_{}\\[\\]()#+\\-.!|~]|$)"
+        },
+        { "include": "#comment-inline-code" },
+        {
+          "comment": "DR-27 casing-disambiguated intra-doc symbol link: [SymbolPath] or [`SymbolPath`]",
+          "name": "meta.link.symbol.intra-doc.corex",
+          "begin": "(?<![\\\\!&\\[\\])>A-Za-z0-9_])(\\[)(?!(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\])(`?)(?=(?:\\./|(?:\\.\\./)++)?[A-Za-z_][A-Za-z0-9_]*+(?:/[A-Za-z_][A-Za-z0-9_]*+)*+(?:\\.[A-Za-z_][A-Za-z0-9_]*+)*+\\2\\](?![(\\[]))",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.link.symbol.begin.corex" },
+            "2": { "name": "punctuation.definition.raw.markdown.corex" }
+          },
+          "end": "(\\2)(\\])|(?=$)",
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.raw.markdown.corex" },
+            "2": { "name": "punctuation.definition.link.symbol.end.corex" }
+          },
+          "patterns": [
+            {
+              "name": "punctuation.separator.path.slash.corex",
+              "match": "\\.\\./|\\./|/"
+            },
+            {
+              "name": "punctuation.accessor.dot.corex",
+              "match": "\\."
+            },
+            {
+              "name": "entity.name.reference.symbol.documentation.corex",
+              "match": "[A-Za-z_][A-Za-z0-9_]*+"
+            }
+          ]
+        },
+        {
+          "comment": "Single-line KaTeX display math $$…$$ in /# and /| docstrings",
+          "name": "meta.math.display.markdown.corex",
+          "begin": "(?<!\\\\|\\$)(\\$\\$)(?!\\$|[ \\t]*$)(?=(?:[^$\\\\`\\r\\n]|\\\\.|(?<!\\$)\\$(?!\\$))++\\$\\$(?!\\$))",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.math.begin.markdown.corex" }
+          },
+          "end": "(?<!\\$)(\\$\\$)(?!\\$)|(?=$)",
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.math.end.markdown.corex" }
+          },
+          "patterns": [{ "include": "#doc-math-tex" }]
+        },
+        {
+          "comment": "Single-line KaTeX inline math $…$ in /# and /| docstrings",
+          "name": "meta.math.inline.markdown.corex",
+          "begin": "(?<![\\\\$A-Za-z0-9_])(\\$)(?![ \\t\\r\\n$`])(?=(?:[^$\\\\`\\r\\n]|\\\\.)++(?<![ \\t])\\$(?![$0-9A-Za-z_]))",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.math.begin.markdown.corex" }
+          },
+          "end": "(\\$)(?![$0-9A-Za-z_])|(?=$)",
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.math.end.markdown.corex" }
+          },
+          "patterns": [{ "include": "#doc-math-tex" }]
+        },
+        { "include": "#comment-inline-formatting" }
+      ]
+    },
     "doc-prose-markdown": {
       "patterns": [
         {
@@ -612,22 +713,19 @@
           "match": "\\G[ \\t]*(?:>[ \\t]*)*(?:[-*+]|[0-9]{1,9}[.)])[ \\t]+\\[[ xX]\\](?=[ \\t]|$)"
         },
         {
-          "comment": "DR-27 casing-disambiguated intra-doc symbol link: [SymbolPath] or [`SymbolPath`]",
-          "name": "meta.link.symbol.intra-doc.corex",
-          "match": "(?<![\\\\!&\\[\\])>A-Za-z0-9_])(\\[)(?!(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|unit|never|opaque)\\])(`?)((?:\\./|(?:\\.\\./)++)?[A-Za-z_][A-Za-z0-9_]*+(?:/[A-Za-z_][A-Za-z0-9_]*+)*+(?:\\.[A-Za-z_][A-Za-z0-9_]*+)*+)(\\2)(\\])(?![(\\[])",
-          "captures": {
-            "1": { "name": "punctuation.definition.link.symbol.begin.corex" },
-            "2": { "name": "punctuation.definition.raw.markdown.corex" },
-            "3": { "name": "entity.name.reference.symbol.documentation.corex" },
-            "4": { "name": "punctuation.definition.raw.markdown.corex" },
-            "5": { "name": "punctuation.definition.link.symbol.end.corex" }
-          }
+          "comment": "Multi-line KaTeX display-math block (/| $$ … /| $$) in /# and /| docstrings",
+          "name": "meta.math.display.markdown.corex",
+          "begin": "\\G[ \\t]*(\\$\\$)[ \\t]*$",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.math.begin.markdown.corex" }
+          },
+          "end": "(?<!\\$)(\\$\\$)(?!\\$)|(?=\\G ? {0,3}(?:```|~~~))",
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.math.end.markdown.corex" }
+          },
+          "patterns": [{ "include": "#doc-math-tex" }]
         },
-        { "include": "#comment-inline-formatting" },
-        {
-          "name": "constant.character.escape.markdown.corex",
-          "match": "\\\\(?:[\\\\`*_{}\\[\\]()#+\\-.!|~]|$)"
-        }
+        { "include": "#doc-inline-prose" }
       ]
     },
     "doc-markdown": {
@@ -776,7 +874,7 @@
             },
             {
               "comment": "Invalid punning @expect(…, reason=) inside attributes (DR-34 E0265)",
-              "match": "(?<![A-Za-z0-9_-])([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?=[ \\t]*+(?:[,\\)]|$|/[/*]))",
+              "match": "(?<![A-Za-z0-9_-])([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?=[ \\t]*+(?:[,\\)]|$|/[/*|#]))",
               "captures": {
                 "1": { "name": "variable.parameter.attribute.corex" },
                 "2": { "name": "invalid.illegal.attr-punning.corex" }
@@ -842,7 +940,7 @@
             },
             {
               "comment": "Invalid punning @attr(key=) inside attributes (DR-34 E0265)",
-              "match": "(?<!\\.)\\b([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?=[ \\t]*+(?:[,\\)]|$|/[/*]))",
+              "match": "(?<!\\.)\\b([a-z_][a-z0-9_]*+)[ \\t]*+(=)(?=[ \\t]*+(?:[,\\)]|$|/[/*|#]))",
               "captures": {
                 "1": { "name": "variable.parameter.attribute.corex" },
                 "2": { "name": "invalid.illegal.attr-punning.corex" }

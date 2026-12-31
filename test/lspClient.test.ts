@@ -1680,7 +1680,8 @@ function assertCleanHoverContractFooter(mdText: string, label: string): void {
 }
 
 /**
- * Verifies `W0401` unreachable statements after `: never` (`panic` & custom `: never`), `return`, `break`, and `continue` emit `DiagnosticTag.Unnecessary` and editor fade decorations.
+ * Verifies `W0401` unreachable statements after `: never` (`panic` & custom `: never`), `return`, `break`,
+ * and `continue` emit `DiagnosticTag.Unnecessary` and editor fade decorations.
  */
 async function assertPhase114gUnreachableFading(workspaceDir: string): Promise<void> {
   const deadPath = path.join(workspaceDir, 'src', 'dead_code.cx');
@@ -1779,7 +1780,8 @@ async function assertPhase114gUnreachableFading(workspaceDir: string): Promise<v
 }
 
 /**
- * Exercises ranged incremental `didChange` break-and-restore across `with guard := …`, `pub mod Sub { … }`, `@compile_assert(…);`, and `@my_attr(key: …)`.
+ * Exercises ranged incremental `didChange` break-and-restore across `with guard := …`, `pub mod Sub { … }`,
+ * `@compile_assert(…);`, and `@my_attr(key=val)`.
  */
 async function assertPhase114gRangedBreakAndRestore(
   mainDoc: MockTextDocument,
@@ -1880,7 +1882,8 @@ function verifyPhase114gPathSlashTokens(
 }
 
 /**
- * Verifies module-specific semantic tokens, allocator hover summaries, and structured hovers across modernized `stdlib/cx/*.cx` and `core/*.cx` modules.
+ * Verifies module-specific semantic tokens, allocator hover summaries, and structured hovers across modernized
+ * `stdlib/cx/*.cx` and `core/*.cx` modules.
  */
 async function verifyPhase114gCorpusEntryDetails(
   corpusSession: LspClientSession,
@@ -2033,7 +2036,7 @@ async function assertPhase114hPeekAndRunMain(
   const activeLenses = await codeLensProvider.provideCodeLenses(mainDoc, token);
   const [firstLens, secondLens] = activeLenses || [];
   expect(firstLens?.command?.title).toBe('1 implementation');
-  expect(secondLens?.command?.title).toBe('$(play) Run');
+  expect(secondLens?.command?.title).toBe('$(play)\u00A0 Run');
 
   await commands.executeCommand('corex.peekLocations', ...(firstLens?.command?.arguments || []));
   const peekCall = mockState.executedCommands.find(
@@ -2424,11 +2427,11 @@ async function assertPhase114hCodiconCodeLenses(
       commandByTitle.set(lensTitle, lensCmd);
     }
   }
-  expect(commandByTitle.get('$(play) Run all tests')).toBe('corex.runTest');
+  expect(commandByTitle.get('$(play)\u00A0 Run all tests')).toBe('corex.runTest');
   expect(commandByTitle.get('2 implementations')).toBe('corex.peekLocations');
-  expect(commandByTitle.get('$(play) Run')).toBe('corex.runMain');
-  expect(commandByTitle.get('$(play) Run test')).toBe('corex.runTest');
-  expect(commandByTitle.get('$(play) Run bench')).toBe('corex.runBench');
+  expect(commandByTitle.get('$(play)\u00A0 Run')).toBe('corex.runMain');
+  expect(commandByTitle.get('$(play)\u00A0 Run test')).toBe('corex.runTest');
+  expect(commandByTitle.get('$(play)\u00A0 Run bench')).toBe('corex.runBench');
 }
 
 /**
@@ -4886,11 +4889,11 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
         lens.command?.title,
       ])
     ).toEqual([
-      [0, 'corex.runTest', '$(play) Run all tests'],
-      [7, 'corex.runMain', '$(play) Run'],
-      [21, 'corex.runTest', '$(play) Run test'],
-      [27, 'corex.runTest', '$(play) Run test'],
-      [32, 'corex.runBench', '$(play) Run bench'],
+      [0, 'corex.runTest', '$(play)\u00A0 Run all tests'],
+      [7, 'corex.runMain', '$(play)\u00A0 Run'],
+      [21, 'corex.runTest', '$(play)\u00A0 Run test'],
+      [27, 'corex.runTest', '$(play)\u00A0 Run test'],
+      [32, 'corex.runBench', '$(play)\u00A0 Run bench'],
     ]);
 
     const [symProvider] = getMockState().providers
@@ -4943,11 +4946,11 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       };
     }[];
     expect(lenses.map((lens) => [lens.command?.command, lens.command?.title])).toEqual([
-      ['corex.runTest', '$(play) Run all tests'],
-      ['corex.runMain', '$(play) Run'],
-      ['corex.runTest', '$(play) Run test'],
-      ['corex.runTest', '$(play) Run test'],
-      ['corex.runBench', '$(play) Run bench'],
+      ['corex.runTest', '$(play)\u00A0 Run all tests'],
+      ['corex.runMain', '$(play)\u00A0 Run'],
+      ['corex.runTest', '$(play)\u00A0 Run test'],
+      ['corex.runTest', '$(play)\u00A0 Run test'],
+      ['corex.runBench', '$(play)\u00A0 Run bench'],
     ]);
   }, 45_000);
 
@@ -4998,7 +5001,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
       '          },',
       '          {',
       '            range: { start: { line: 1, character: 0 }, end: { line: 1, character: 13 } },',
-      '            command: { title: "$(play) Run", command: "corex.runMain", arguments: [msg.params.textDocument.uri] },',
+      String.raw`            command: { title: "$(play)\u00A0 Run", command: "corex.runMain", arguments: [msg.params.textDocument.uri] },`,
       '          },',
       '        ],',
       '      });',
@@ -6045,7 +6048,7 @@ describe('Headless corex lsp DR-25 linter diagnostics, Quick Fix code actions, a
     await assertPhase114fStdlibCorpusClean();
   }, 60_000);
 
-  it('verifies live Stage-0 Phase 11.4g func-cyan custom operators, @attribute(key:) IntelliSense, W0401 unreachable fading, accurate allocator hover summaries, ranged didChange resilience, and stdlib/cx/{path,encoding,color}.cx & core/mem.cx dogfooding', async () => {
+  it('verifies live Stage-0 Phase 11.4g func-cyan custom operators, @attr(key=val) IntelliSense, W0401 unreachable fading, accurate allocator hover summaries, ranged didChange resilience, and stdlib/cx/{path,encoding,color}.cx & core/mem.cx dogfooding', async () => {
     const workspaceDir = await makeTempWorkspace();
     const schemaPath = path.join(workspaceDir, 'src', 'schema.cx');
     const mainPath = path.join(workspaceDir, 'src', 'main.cx');

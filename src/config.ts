@@ -55,6 +55,12 @@ function buildEnumGuard<T extends string>(csv: string): (value: unknown) => valu
   return (value): value is T => validSet.has(value);
 }
 
+/** Internal $O(1)$ `Set`-backed guard for `InternalCoreMode`. */
+const checkInternalCoreMode = buildEnumGuard<InternalCoreMode>('always,auto,never');
+
+/** Internal $O(1)$ `Set`-backed guard for `TraceServerMode`. */
+const checkTraceServerMode = buildEnumGuard<TraceServerMode>(`messages,${OFF_WORD},verbose`);
+
 /**
  * Converts a validated `ExtensionConfigTuple` into an `ExtensionConfig` record.
  *
@@ -73,14 +79,6 @@ function tupleToConfig(tuple: ExtensionConfigTuple): ExtensionConfig {
   };
 }
 
-// ------------------------------------- PUBLIC API --------------------------------------
-
-/** Type guard checking whether `value` is a valid `InternalCoreMode` in $O(1)$ time. */
-export const isInternalCoreMode = buildEnumGuard<InternalCoreMode>('always,auto,never');
-
-/** Type guard checking whether `value` is a valid `TraceServerMode` in $O(1)$ time. */
-export const isTraceServerMode = buildEnumGuard<TraceServerMode>(`messages,${OFF_WORD},verbose`);
-
 /**
  * Normalizes an 8-element untrusted setting array into an `ExtensionConfigTuple`.
  *
@@ -94,10 +92,18 @@ function parseCfgVals(vals: readonly unknown[]): ExtensionConfigTuple {
     vals[3] === true,
     vals[4] !== false,
     isStr(vals[5]) ? vals[5] : '',
-    isInternalCoreMode(vals[6]) ? vals[6] : 'auto',
-    isTraceServerMode(vals[7]) ? vals[7] : OFF_WORD,
+    checkInternalCoreMode(vals[6]) ? vals[6] : 'auto',
+    checkTraceServerMode(vals[7]) ? vals[7] : OFF_WORD,
   ];
 }
+
+// ------------------------------------- PUBLIC API --------------------------------------
+
+/** Type guard checking whether `value` is a valid `InternalCoreMode` in $O(1)$ time. */
+export const isInternalCoreMode = checkInternalCoreMode;
+
+/** Type guard checking whether `value` is a valid `TraceServerMode` in $O(1)$ time. */
+export const isTraceServerMode = checkTraceServerMode;
 
 /**
  * Validates and normalizes raw untrusted setting values into a typed `ExtensionConfig`.
@@ -136,7 +142,11 @@ export function getCorexWorkspaceConfig() {
 export function readCfgTuple(): ExtensionConfigTuple {
   if (!cachedState) {
     const configView = getCorexWorkspaceConfig();
-    cachedState = [parseCfgVals(CFG_KEYS.map((key) => configView.get(key)))];
+    const rawVals: unknown[] = [];
+    for (const key of CFG_KEYS) {
+      rawVals.push(configView.get(key));
+    }
+    cachedState = [parseCfgVals(rawVals)];
   }
   return cachedState[0];
 }

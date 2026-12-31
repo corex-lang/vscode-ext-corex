@@ -401,6 +401,90 @@ function hasScopeMatching(token: ScopedLexeme, expectedPrefix: string): boolean 
   return false;
 }
 
+/**
+ * Asserts that `symbolPath` (as `[symbolPath]` or `` [`symbolPath`] ``) is split into identifier, `.`,
+ * and `/` / `./` / `../` tokens inside `meta.link.symbol.intra-doc.corex`.
+ *
+ * @param tokens         Non-whitespace tokens from `tokenizeNonWhitespace`.
+ * @param symbolPath     Intra-doc target path inside `[…]` or `` [`…`] ``.
+ * @param isBackticked   `true` when asserting a backtick-wrapped `` [`…`] `` link.
+ */
+function assertIntraDocSymbolLink(
+  tokens: readonly ScopedLexeme[],
+  symbolPath: string,
+  isBackticked: boolean
+): void {
+  const expectedParts: [string, string][] = [
+    ['[', 'punctuation.definition.link.symbol.begin.corex'],
+  ];
+  if (isBackticked) {
+    expectedParts.push(['`', 'punctuation.definition.raw.markdown.corex']);
+  }
+
+  let cursor = 0;
+  while (cursor < symbolPath.length) {
+    if (symbolPath.startsWith('../', cursor)) {
+      expectedParts.push(['../', 'punctuation.separator.path.slash.corex']);
+      cursor += 3;
+    } else if (symbolPath.startsWith('./', cursor)) {
+      expectedParts.push(['./', 'punctuation.separator.path.slash.corex']);
+      cursor += 2;
+    } else if (symbolPath[cursor] === '/') {
+      expectedParts.push(['/', 'punctuation.separator.path.slash.corex']);
+      cursor += 1;
+    } else if (symbolPath[cursor] === '.') {
+      expectedParts.push(['.', 'punctuation.accessor.dot.corex']);
+      cursor += 1;
+    } else {
+      let identEnd = cursor + 1;
+      while (
+        identEnd < symbolPath.length &&
+        symbolPath[identEnd] !== '/' &&
+        symbolPath[identEnd] !== '.'
+      ) {
+        identEnd += 1;
+      }
+      expectedParts.push([
+        symbolPath.slice(cursor, identEnd),
+        'entity.name.reference.symbol.documentation.corex',
+      ]);
+      cursor = identEnd;
+    }
+  }
+
+  if (isBackticked) {
+    expectedParts.push(['`', 'punctuation.definition.raw.markdown.corex']);
+  }
+  expectedParts.push([']', 'punctuation.definition.link.symbol.end.corex']);
+
+  let hasMatchedSequence = false;
+  for (let i = 0; i + expectedParts.length <= tokens.length; i += 1) {
+    let isCandidateMatch = true;
+    for (let j = 0; j < expectedParts.length; j += 1) {
+      const candidateTok = tokens[i + j];
+      const expectedPair = expectedParts[j];
+      if (
+        candidateTok === undefined ||
+        expectedPair === undefined ||
+        candidateTok.lexeme !== expectedPair[0] ||
+        candidateTok.leafScope !== expectedPair[1] ||
+        !hasScopeMatching(candidateTok, 'meta.link.symbol.intra-doc.corex')
+      ) {
+        isCandidateMatch = false;
+        break;
+      }
+    }
+    if (isCandidateMatch) {
+      hasMatchedSequence = true;
+      break;
+    }
+  }
+  expect(
+    hasMatchedSequence,
+    `Expected split intra-doc symbol link ${isBackticked ? `[\`${symbolPath}\`]` : `[${symbolPath}]`}`
+  ).toBe(true);
+}
+
 /** Returns the initialized `source.corex` grammar or throws if `beforeAll` failed. */
 function getCorexGrammar(): IGrammar {
   if (corexGrammar === undefined) {
@@ -2069,7 +2153,7 @@ describe('Non-backtracking ReDoS latency (< 50 ms on 4000-char adversarial lines
   });
 });
 
-// ----- Phase 11.4a Surface Parity & 50,000-Char O(n) Stress -----
+// ---- Phase 11.4a Surface Parity & 50,000-Char O(n) Stress ----
 
 describe('Phase 11.4a surface grammar (DR-26, DR-29, DR-30, DR-31 @soa, DR-32) and 50K-char O(n) stress', () => {
   it('flags retired mod, ->, |>, #soa, pattern @, *, {self}, super., and /| -> as invalid.*', () => {
@@ -2256,7 +2340,8 @@ describe('Phase 11.4a surface grammar (DR-26, DR-29, DR-30, DR-31 @soa, DR-32) a
     expect(findToken(tokens, '..', 0).leafScope).toBe('keyword.operator.range.corex');
     expect(findToken(tokens, 'null').leafScope).toBe('constant.language.null.corex');
 
-    // Regression: `: (CallableType)`, `(CallableType)?` / `!E`, `|&u32|: bool`, `|c_int|: i32`, `|_|`, multi-target `impl`, `for in own`, braceless `defer`:
+    // Regression: `: (CallableType)`, `(CallableType)?` / `!E`, `|&u32|: bool`, `|c_int|: i32`,
+    // `|_|`, multi-target `impl`, `for in own`, and braceless `defer`:
     const callableAndImplSnippet = [
       'pub struct ReactorHooks {',
       '    pub submit_io: (extern "C" fn(*mut opaque, *c_void): i32)?,',
@@ -2632,7 +2717,7 @@ describe('Phase 11.4b surface grammar (DR-31, ADR-26C–26F, SW-035) and < 250 m
   });
 });
 
-// ---- Phase 11.4c DR-27 Structured Docs & DR-33 Dual Imports ----
+// --- Phase 11.4c DR-27 Structured Docs & DR-33 Dual Imports ---
 
 describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & . dual imports', () => {
   it('scopes #doc-structured-entries (: T:, : param:, =, ! Variant:, ! Outer.Inner:, ?, unsafe:) and ignores +2/+4-space continuations', () => {
@@ -2746,7 +2831,7 @@ describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & 
       '/# [id]: https://corex.dev/id',
       '/| Item doc linking [ParseIntError.Overflow] and [`parse_int_radix`] vs [RFC](https://ietf.org).',
       '/| - [x] Completed GFM task-list item (never scoped as an intra-doc `[x]` symbol link).',
-      '/| : input: Slice resolved via [`cx.str.is_valid_utf8`].',
+      '/| : input: Slice resolved via [`cx.str.is_valid_utf8`], [PathBuf.into_bytes], [`PathBuf.into_bytes`], [cx/path.Path], and [./fs.File.open].',
       '// [1] Ordinary // comment [NotADocLink] keeps normal comment scope.',
       'pub fn doc_links(input: str) { _ = input; }',
     ].join('\n');
@@ -2754,19 +2839,21 @@ describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & 
     const tokens = tokenizeNonWhitespace(getCorexGrammar(), linksSnippet);
     assertStrictCorexScopeInvariants('dr27-intra-doc-links', tokens);
 
-    // Intra-doc links in `/#` and `/|` (both plain `[…]` and backticked `` [`…`] ``):
-    for (const symTarget of [
-      'cx.col.Vec',
-      'Arena.with_capacity',
-      './fs.File',
-      '../ir/mir.MirBody',
-      'ParseIntError.Overflow',
-      'parse_int_radix',
-      'cx.str.is_valid_utf8',
-    ]) {
-      const symTok = findToken(tokens, symTarget);
-      expect(symTok.leafScope).toBe('entity.name.reference.symbol.documentation.corex');
-      expect(hasScopeMatching(symTok, 'meta.link.symbol.intra-doc.corex')).toBe(true);
+    // Intra-doc links in `/#` and `/|` split identifiers, `.`, and `/` / `./` / `../`:
+    for (const [symTarget, isBackticked] of [
+      ['cx.col.Vec', false],
+      ['Arena.with_capacity', true],
+      ['./fs.File', false],
+      ['../ir/mir.MirBody', false],
+      ['ParseIntError.Overflow', false],
+      ['parse_int_radix', true],
+      ['cx.str.is_valid_utf8', true],
+      ['PathBuf.into_bytes', false],
+      ['PathBuf.into_bytes', true],
+      ['cx/path.Path', false],
+      ['./fs.File.open', false],
+    ] as const) {
+      assertIntraDocSymbolLink(tokens, symTarget, isBackticked);
     }
     expect(findToken(tokens, '[', 0).leafScope).toBe(
       'punctuation.definition.link.symbol.begin.corex'
@@ -2929,10 +3016,13 @@ describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & 
     expect(findToken(fenceTokens, 'unsafe', 0).leafScope).toBe(
       'storage.modifier.unsafe.documentation.corex'
     );
-    for (const expectedLink of ['Span', '../../ir/mir.MirBody', 'u8', 'u32.MAX']) {
-      const linkTok = findToken(fenceTokens, expectedLink);
-      expect(linkTok.leafScope).toBe('entity.name.reference.symbol.documentation.corex');
-      expect(hasScopeMatching(linkTok, 'meta.link.symbol.intra-doc.corex')).toBe(true);
+    for (const [expectedLink, isBackticked] of [
+      ['Span', false],
+      ['../../ir/mir.MirBody', false],
+      ['u8', true],
+      ['u32.MAX', false],
+    ] as const) {
+      assertIntraDocSymbolLink(fenceTokens, expectedLink, isBackticked);
     }
 
     // F-03: Negative `[SymbolPath]` parity with `doc_ast.zig` (`[ref][id]`, `&[Item]`, `Vec[T]`, `![alt]`, `[u8]`, `[Foo.bar/baz]`):
@@ -2957,10 +3047,13 @@ describe('Phase 11.4c DR-27 structured docstrings, intra-doc links, and DR-33 & 
         ).toBe(false);
       }
     }
-    for (const positiveSym of ['Span', 'u8', 'u32.MAX', '../../ir/mir.MirBody']) {
-      const posTok = findToken(parityTokens, positiveSym);
-      expect(posTok.leafScope).toBe('entity.name.reference.symbol.documentation.corex');
-      expect(hasScopeMatching(posTok, 'meta.link.symbol.intra-doc.corex')).toBe(true);
+    for (const [positiveSym, isBackticked] of [
+      ['Span', false],
+      ['u8', true],
+      ['u32.MAX', false],
+      ['../../ir/mir.MirBody', false],
+    ] as const) {
+      assertIntraDocSymbolLink(parityTokens, positiveSym, isBackticked);
     }
     expect(findToken(parityTokens, 'Start', 0).leafScope).toBe('variable.other.enummember.corex');
     expect(findToken(parityTokens, 'End', 0).leafScope).toBe('variable.other.enummember.corex');
@@ -3463,6 +3556,124 @@ describe('Phase 11.4h DR-34 (key=val, key= punning, [T; _], /| =) and func-cyan 
       expect(line50k.length).toBeGreaterThanOrEqual(50_000);
       const startTime = performance.now();
       const res = grammar.tokenizeLine(line50k, INITIAL);
+      expect(res.stoppedEarly).toBe(false);
+      expect(performance.now() - startTime).toBeLessThan(250);
+    }
+  });
+
+  it('scopes KaTeX $…$ inline math and $$…$$ display math in /# and /| docstrings without false currency/env/code-span matches or ReDoS', () => {
+    const grammar = getCorexGrammar();
+
+    const mathDocSnippet = [
+      String.raw`/# Amortized $O(1)$ slab lookup and $O(N \log N)$ merge with $$E = mc^2$$ inline display.`,
+      '/#',
+      '/# $$',
+      String.raw`/# \sum_{i=0}^{n-1} \{x_i\} = 1.5`,
+      '/# $$',
+      '/| Evaluates $x_i + y_j = 0$, $2^{64}$-bit masks, and $0$ base case.',
+      '/|',
+      '/| $$',
+      String.raw`/| \Delta_k = a_k - b_k`,
+      '/| $$',
+      String.raw`/| : cost: Escaped \$100 and \$200, plain $100 and $200, range $100-$200, and $ not math $.`,
+      '/| : env: Uses (`$XDG_CACHE_HOME` else `$HOME/.cache`), $PATH:$HOME, and stat$INODE64.',
+      '/| = Lookup costing $100 in $O(1)$ time.',
+      '// $O(1)$ and $$E = mc^2$$ inside ordinary // comment stay plain comments.',
+      'pub fn math_probe(cost: u32, env: str): u32 {',
+      '    let res = call_fn(cost = cost, env = ); /| trailing $O(1)$ and [PathBuf.into_bytes]',
+      '    return res;',
+      '}',
+    ].join('\n');
+
+    const tokens = tokenizeNonWhitespace(grammar, mathDocSnippet);
+    assertStrictCorexScopeInvariants('katex-docstring-math-positive-and-negative', tokens);
+
+    // [1] Positive inline & display math tokens (`$O(1)$`, `$O(N \log N)$`, `$$E = mc^2$$`, multi-line `$$`):
+    const line0MathLog = findToken(tokens, String.raw`\log`);
+    expect(line0MathLog.leafScope).toBe('support.function.math.markdown.corex');
+    expect(hasScopeMatching(line0MathLog, 'meta.math.inline.markdown.corex')).toBe(true);
+
+    const line0DisplayDelim = findToken(tokens, '$$', 0);
+    expect(line0DisplayDelim.leafScope).toBe('punctuation.definition.math.begin.markdown.corex');
+    expect(hasScopeMatching(line0DisplayDelim, 'meta.math.display.markdown.corex')).toBe(true);
+    const line0Mc = findToken(tokens, 'mc');
+    expect(line0Mc.leafScope).toBe('markup.italic.math.markdown.corex');
+    expect(hasScopeMatching(line0Mc, 'variable.other.math.markdown.corex')).toBe(true);
+    expect(hasScopeMatching(line0Mc, 'meta.math.display.markdown.corex')).toBe(true);
+
+    const sumCmd = findToken(tokens, String.raw`\sum`);
+    expect(sumCmd.leafScope).toBe('support.function.math.markdown.corex');
+    expect(hasScopeMatching(sumCmd, 'meta.math.display.markdown.corex')).toBe(true);
+    expect(findToken(tokens, String.raw`\{`).leafScope).toBe(
+      'constant.character.escape.math.markdown.corex'
+    );
+    expect(findToken(tokens, '1.5').leafScope).toBe('constant.numeric.math.markdown.corex');
+    const deltaCmd = findToken(tokens, String.raw`\Delta`);
+    expect(deltaCmd.leafScope).toBe('support.function.math.markdown.corex');
+    expect(hasScopeMatching(deltaCmd, 'meta.math.display.markdown.corex')).toBe(true);
+
+    // `$x_i + y_j = 0$`, `$2^{64}$-bit`, and `$0$` on line 5:
+    const expSixtyFour = findToken(tokens, '64');
+    expect(expSixtyFour.leafScope).toBe('constant.numeric.math.markdown.corex');
+    expect(hasScopeMatching(expSixtyFour, 'meta.math.inline.markdown.corex')).toBe(true);
+    expect(hasScopeMatching(findToken(tokens, '-bit masks, and '), 'meta.math')).toBe(false);
+    const linearZero = findToken(tokens, '0', 1);
+    const singleCharZero = findToken(tokens, '0', 2);
+    expect(linearZero.leafScope).toBe('constant.numeric.math.markdown.corex');
+    expect(hasScopeMatching(linearZero, 'meta.math.inline.markdown.corex')).toBe(true);
+    expect(singleCharZero.leafScope).toBe('constant.numeric.math.markdown.corex');
+    expect(hasScopeMatching(singleCharZero, 'meta.math.inline.markdown.corex')).toBe(true);
+
+    // [2] Negative checks: lines 10, 11, and 13 (`//` comment) must emit ZERO `meta.math.*` tokens:
+    const negativeLines: ReadonlySet<number> = new Set([10, 11, 13]);
+    for (const token of tokens) {
+      if (negativeLines.has(token.line)) {
+        expect(
+          hasScopeMatching(token, 'meta.math'),
+          `Unexpected math scope on line ${token.line + 1} token ${JSON.stringify(token.lexeme)}`
+        ).toBe(false);
+      }
+    }
+    expect(findToken(tokens, String.raw`\$`, 0).leafScope).toBe(
+      'constant.character.escape.markdown.corex'
+    );
+    expect(findToken(tokens, String.raw`\$`, 1).leafScope).toBe(
+      'constant.character.escape.markdown.corex'
+    );
+    expect(findToken(tokens, '$XDG_CACHE_HOME').leafScope).toBe('comment.raw.markdown.corex');
+    expect(findToken(tokens, '$HOME/.cache').leafScope).toBe('comment.raw.markdown.corex');
+
+    // Line 12 (`/| = Lookup costing $100 in $O(1)$ time.`): `$100 in ` stays prose while `$O(1)$` scopes as math:
+    expect(hasScopeMatching(findToken(tokens, ' Lookup costing $100 in '), 'meta.math')).toBe(
+      false
+    );
+    expect(hasScopeMatching(findToken(tokens, 'O', 2), 'meta.math.inline.markdown.corex')).toBe(
+      true
+    );
+
+    // Line 15 verifies spaced `cost = cost, env = ` kwargs + trailing `/|` math & split `[PathBuf.into_bytes]`:
+    expect(findToken(tokens, '=', 7).leafScope).toBe('punctuation.separator.key-value.eq.corex');
+    expect(findToken(tokens, '=', 8).leafScope).toBe(
+      'punctuation.separator.key-value.punned.corex'
+    );
+    expect(hasScopeMatching(findToken(tokens, 'O', 3), 'meta.math.inline.markdown.corex')).toBe(
+      true
+    );
+    assertIntraDocSymbolLink(tokens, 'PathBuf.into_bytes', false);
+
+    // [3] 50,000-character non-backtracking O(n) ReDoS stress (< 250 ms):
+    const mathStress50kLines = [
+      `/| ${'$100 '.repeat(10_100)}`,
+      `/| ${'$100_'.repeat(10_100)}`,
+      `/| $$${'x_i + y_i = '.repeat(4200)}unclosed_display`,
+      `/| $${String.raw`a_k + \log(n) + `.repeat(3200)}unclosed_inline`,
+      `/| ${'`$XDG_CACHE_HOME` '.repeat(2800)}`,
+      `/| ${'$O(1)$ '.repeat(7200)}`,
+    ];
+    for (const stressLine of mathStress50kLines) {
+      expect(stressLine.length).toBeGreaterThanOrEqual(50_000);
+      const startTime = performance.now();
+      const res = grammar.tokenizeLine(stressLine, INITIAL);
       expect(res.stoppedEarly).toBe(false);
       expect(performance.now() - startTime).toBeLessThan(250);
     }
